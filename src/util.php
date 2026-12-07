@@ -201,6 +201,18 @@ function normalizeParameter ($parameter): string {
     if (preg_match('/[;&|`$!<>\n\r\\\\]/', $parameter)) {
         return '';
     }
+    // Reject option-shaped names. escapeshellarg() quotes the argument, so it
+    // reaches the child as one argv element — but man-db, info and GNU tools
+    // still parse a leading '-' as their own option when the slot is not
+    // preceded by '--' (getManPage()/getInfoPage() do not use '--', because
+    // BSD man's handling of it is unreliable). Measured on production
+    // (v4.12.29): /info/--output=<name> made info write a file into the
+    // webroot; a page parameter is never a flag, so refusing loses nothing.
+    // The MCP route adds the same rejection in normalizeMcpArg() — this now
+    // covers the web route and any future caller.
+    if ($parameter !== '' && $parameter[0] === '-') {
+        return '';
+    }
     return trim((string)$parameter);
 }
 

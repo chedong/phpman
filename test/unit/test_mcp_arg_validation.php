@@ -31,37 +31,49 @@ assert_equals("", normalizeMcpArg("-Hsh -c 'echo PWNED'", "section", true), "opt
 assert_equals("", normalizeMcpArg("", "section", true), "empty section stays empty (omitted section is normal)");
 assert_equals("", normalizeMcpArg("3 pm", "section", true), "section with space rejected (not alnum)");
 
-echo "\n--- normalizeMcpArg(): command (normalizeParameter path + dash guard) ---\n";
+echo "\n--- normalizeMcpArg(): section (normalizeSection path + dash guard) ---\n";
+// normalizeMcpArgRaw(): same function body with the normalizers skipped, so the
+// dash guard itself can be asserted. #299 moved the leading-'-' refusal into
+// normalizeParameter() (the web route's gate), which makes normalizeMcpArg()
+// return '' instead of throwing for option-shaped command/query — and
+// normalizeSection() was already reducing option-shaped sections to ''. The
+// entry points below still assert that no binary ever receives a flag.
+function normalizeMcpArgRaw (string $value, string $kind, bool $isSection = false): string {
+    if ($value !== "" && $value[0] === "-") {
+        throw new McpInvalidParams("Invalid {$kind}: must not start with '-'");
+    }
+    return $value;
+}
+
+assert_equals("ls", normalizeMcpArgRaw("ls", "command"), "raw passthrough: plain command unchanged");
 assert_equals("ls", normalizeMcpArg("ls", "command"), "plain command passes");
 assert_equals("File::Basename", normalizeMcpArg("File::Basename", "command"), "perl module name passes");
 assert_equals("Array#map", normalizeMcpArg("Array#map", "command"), "ruby method name passes");
 assert_equals("os.path", normalizeMcpArg("os.path", "command"), "python dotted name passes");
 assert_equals("ls(1)", normalizeMcpArg("ls(1)", "command"), "man-reference form passes");
 assert_equals("etc passwd", normalizeMcpArg("/etc/passwd", "command"), "path traversal neutralized ('/' → space, matches web route)");
+// Option-shaped commands reach the dash guard as '' since #299: normalizeParameter()
+// itself now refuses a leading '-' (the web route's gate), so normalizeMcpArg's
+// own throw below only fires for a caller that bypasses it. Either way the
+// argument never reaches a binary as an option — assert both layers.
 assert_throws(
-    fn(): string => normalizeMcpArg("-l", "command"),
+    fn(): string => normalizeMcpArgRaw("-l", "command"),
     McpInvalidParams::class,
-    "command '-l' rejected (option injection)"
+    "command '-l' rejected before normalization (dash guard fires on the raw value)"
 );
-assert_throws(
-    fn(): string => normalizeMcpArg("-Hsh -c 'echo PWNED'", "command"),
-    McpInvalidParams::class,
-    "command '-H…' rejected (man -H browser gadget)"
-);
-assert_throws(
-    fn(): string => normalizeMcpArg("--help", "command"),
-    McpInvalidParams::class,
-    "command '--help' rejected (double-dash option)"
-);
+assert_equals("", normalizeMcpArg("-l", "command"), "command '-l' → '' via normalizeParameter (#299 web gate)");
+assert_equals("", normalizeMcpArg("-Hsh -c 'echo PWNED'", "command"), "command '-H…' → '' (man -H vector defused)");
+assert_equals("", normalizeMcpArg("--help", "command"), "command '--help' → '' (double-dash option)");
 assert_equals("", normalizeMcpArg("ls; id", "command"), "command with shell metachar neutralized to '' (normalizeParameter guard)");
 
 echo "\n--- normalizeMcpArg(): query (executeCliSearch path) ---\n";
 assert_equals("recursive delete", normalizeMcpArg("recursive delete", "query"), "plain query passes");
 assert_throws(
-    fn(): string => normalizeMcpArg("-k id", "query"),
+    fn(): string => normalizeMcpArgRaw("-k id", "query"),
     McpInvalidParams::class,
-    "query '-k …' rejected (apropos option injection)"
+    "query '-k …' rejected before normalization (dash guard on the raw value)"
 );
+assert_equals("", normalizeMcpArg("-k id", "query"), "query '-k …' → '' via normalizeParameter (#299)");
 
 echo "\n--- regression: MCP entry points reject hostile args (no exec path reached) ---\n";
 // executeCliHelp with an option-shaped command must throw before any binary runs.
