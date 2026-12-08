@@ -52,6 +52,28 @@ function precheck(string $repo, string $paths = '', string $attempts = '1'): arr
     return [$rc, trim(implode("\n", $out))];
 }
 
+/** 在 $repo 里写一个文件（目录不存在就建），供守卫 4 的临时仓库使用 */
+function repo_file(string $repo, string $rel, string $body): void {
+    $path = $repo . '/' . $rel;
+    @mkdir(dirname($path), 0777, true);
+    file_put_contents($path, $body);
+}
+
+/** 在 $repo 里跑一条 git 命令；失败直接抛异常，别让夹具半成品跑测试 */
+function repo_git(string $repo, string $cmd): void {
+    $out = [];
+    $rc = 0;
+    exec('cd ' . escapeshellarg($repo) . ' && ' . $cmd . ' 2>&1', $out, $rc);
+    if ($rc !== 0) {
+        throw new RuntimeException("fixture git command failed: {$cmd}\n" . implode("\n", $out));
+    }
+}
+
+/** src/config.php 的最小内容：守卫 4 只解析这一行的数值 */
+function renderer_config(int $version): string {
+    return "<?php\ndefine('RENDERER_VERSION', {$version});\n";
+}
+
 echo "--- 正例 ---\n";
 
 [$repo, $cleanup] = make_repo();
@@ -173,19 +195,85 @@ assert_equals(false, strpos($code, 'eval ') !== false,
 assert_equals(true, strpos($code, 'REMOTE_TAGS=$_out') !== false,
     "tag 列表确实是由调用方从 \$_out 赋值的（不是靠 eval）");
 
-echo "\n--- renderer-output guard (#255) ---";
+echo "\n--- renderer-output guard (#255, #288) ---\n";
 
-// v4.12.23 发布过两处渲染修复，线上却原样返回旧输出：页面缓存按
-// RENDERER_VERSION 失效，而那次没有 bump。语料门直接调渲染函数、绕过缓存，
-// 所以它能证明"渲染器对了"，证明不了"线上会变"。这条守卫从句柄补齐：
-// 黄金变了 = 渲染输出变了 = 必须 bump，否则发布中止。
-assert_contains('test/corpus/golden', $code,
-    "发布前比较冻结语料的黄金是否变化");
-assert_equals(1, preg_match('/git show .*PREV_TAG.*src\/config\.php/', $code),
-    "比较的是从两个提交解析出的数值，不是 diff 行数（后者可被删定义/改注释绕过）");
-assert_contains('RENDERER_VERSION 没有变', $code,
-    "失败信息直接点名了该做什么");
-assert_contains('RENDERER_VERSION_BASELINE', $code,
-    "基线解析不出来时失败关闭，只留显式基线这一个逃生口");
+// 守卫 1–3 都在真实临时仓库里跑；守卫 4 以前只有「脚本正文包含某字符串」的四条
+// 断言，实际行为一次都没执行过。下面这些场景真的跑 precheck，因为守卫的价值
+// 完全在于它真的会拦（或真的会放行）。
+
+// 场景 1：黄金变了，RENDERER_VERSION 没动 → 必须拒绝。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', renderer_config(7));
+repo_git($repo, 'git add src/config.php && git commit -qm config7');
+repo_git($repo, 'git tag -a v1.0.0 -m v1.0.0');
+repo_file($repo, 'test/corpus/golden/man.tar.expected', "new golden\n");
+repo_git($repo, 'git add test/corpus/golden && git commit -qm golden');
+[$rc, $out] = precheck($repo);
+assert_not_equals(0, $rc, "守卫 4：黄金变了但没 bump → 拒绝");
+assert_contains('RENDERER_VERSION 没有变', $out, "…并点名要 bump RENDERER_VERSION");
+$cleanup();
+
+// 场景 2：黄金变了，RENDERER_VERSION 也 bump → 通过。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', renderer_config(7));
+repo_git($repo, 'git add src/config.php && git commit -qm config7');
+repo_git($repo, 'git tag -a v1.0.0 -m v1.0.0');
+repo_file($repo, 'src/config.php', renderer_config(8));
+repo_file($repo, 'test/corpus/golden/man.tar.expected', "new golden\n");
+repo_git($repo, 'git add src/config.php test/corpus/golden && git commit -qm bump');
+[$rc, $out] = precheck($repo);
+assert_equals(0, $rc, "守卫 4：黄金变了且 bump 了 → 通过");
+$cleanup();
+
+// 场景 3：上一个 tag 里解析不出基线 → 失败关闭（空基线不能当成「没变」）。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', "<?php\n// RENDERER_VERSION did not exist yet\n");
+repo_git($repo, 'git add src/config.php && git commit -qm old-config');
+repo_git($repo, 'git tag -a v1.0.0 -m v1.0.0');
+repo_file($repo, 'src/config.php', renderer_config(8));
+repo_file($repo, 'test/corpus/golden/man.tar.expected', "new golden\n");
+repo_git($repo, 'git add src/config.php test/corpus/golden && git commit -qm first-version');
+[$rc, $out] = precheck($repo);
+assert_not_equals(0, $rc, "守卫 4：基线解析不出来 → 失败关闭");
+assert_contains('无法从', $out, "…并说明缺的是基线，不是静默放行");
+$cleanup();
+
+// 场景 4：没有任何 tag → 首次发布没有比较基准，跳过守卫 4。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', renderer_config(1));
+repo_file($repo, 'test/corpus/golden/man.tar.expected', "first golden\n");
+repo_git($repo, 'git add src/config.php test/corpus/golden && git commit -qm first');
+[$rc, $out] = precheck($repo);
+assert_equals(0, $rc, "守卫 4：没有上一个 tag → 跳过（首次发布）");
+$cleanup();
+
+// 场景 5：杂 tag 不能冒充上一个发布 tag。仓库里有 `v`、`time`、`phpMan_2`、
+// `archive/…` 这些非发布 tag；`time` 指向黄金改动之后、HEAD 之前，若
+// `git describe` 不看 --match，比较窗口会从这里开始，黄金变化落在窗口外，
+// 守卫会静默放行。`--match 'v[0-9]*'` 必须让它仍然以 v1.0.0 为基线。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', renderer_config(7));
+repo_git($repo, 'git add src/config.php && git commit -qm config7');
+repo_git($repo, 'git tag -a v1.0.0 -m v1.0.0');
+repo_file($repo, 'test/corpus/golden/man.tar.expected', "new golden\n");
+repo_git($repo, 'git add test/corpus/golden && git commit -qm golden');
+repo_git($repo, 'git tag time');                    // 最近的杂 tag，指向黄金改动
+repo_git($repo, 'echo later >> f.txt && git commit -qam later');
+[$rc, $out] = precheck($repo);
+assert_not_equals(0, $rc, "守卫 4：杂 tag `time` 不缩短比较窗口（--match 'v[0-9]*'）");
+assert_contains('RENDERER_VERSION 没有变', $out, "…仍然以上一个发布 tag v1.0.0 为基线");
+$cleanup();
+
+// 场景 6：RENDERER_VERSION 回退 → 拒绝（相等曾经是唯一的失败条件）。
+[$repo, $cleanup] = make_repo();
+repo_file($repo, 'src/config.php', renderer_config(8));
+repo_git($repo, 'git add src/config.php && git commit -qm config8');
+repo_git($repo, 'git tag -a v1.0.0 -m v1.0.0');
+repo_file($repo, 'src/config.php', renderer_config(7));
+repo_git($repo, 'git add src/config.php && git commit -qm downgrade');
+[$rc, $out] = precheck($repo);
+assert_not_equals(0, $rc, "守卫 4：RENDERER_VERSION 变小时也拒绝");
+assert_contains('回退', $out, "…并说明版本号只能增不能减");
+$cleanup();
 
 exit(test_summary());
