@@ -214,9 +214,11 @@ if (!defined('PHPMAN_MF_LOG_BYTES')) {
 //                       traffic. Machine formats have the same knob:
 //                       PHPMAN_MF_SAMPLE, below.
 //
-// Sampling is deterministic on the page identity, not random per request — see
-// phpManSampleHit(). 0 disables the sample; the elapsed/size thresholds still
-// apply.
+// Sampling is an independent per-request trial (#296): the page identity plus
+// request-local entropy is hashed, so every request is sampled with probability
+// $rate. Keying on the page alone made a page either always sampled or never
+// sampled, which biases the percentiles. 0 disables the sample; the elapsed/
+// size thresholds still apply.
 if (!defined('PHPMAN_HTML_LOG_MS')) {
     $phpman_html_log_ms = getenv('PHPMAN_HTML_LOG_MS');
     define('PHPMAN_HTML_LOG_MS', ($phpman_html_log_ms === false || $phpman_html_log_ms === '') ? 500 : (int) $phpman_html_log_ms);

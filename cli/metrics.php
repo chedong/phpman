@@ -24,7 +24,7 @@
 // Usage
 //   php cli/metrics.php --since=1h --out=$HOME/.phpman/metrics/phpman.prom
 //   php cli/metrics.php --since=24h --json
-//   php cli/metrics.php --check-slo        # non-zero when an SLO is violated
+//   php cli/metrics.php --check-slo        # non-zero unless every SLO passes
 //
 // Deliberately NOT done here: the per-family 5xx pairing (EPIPE vs no-record).
 // That logic lives in cli/logcheck.sh, which reaches the server over stdin
@@ -56,7 +56,7 @@ foreach (array_slice($argv, 1) as $arg) {
         fwrite(STDOUT, "  --since   窗口：30m / 1h / 24h / 7d，或秒数（默认 1h）\n");
         fwrite(STDOUT, "  --out     Prometheus textfile（原子写：先 .tmp 再 rename）\n");
         fwrite(STDOUT, "  --json    人读快照\n");
-        fwrite(STDOUT, "  --check-slo  违反 SLO 时退出 1\n");
+        fwrite(STDOUT, "  --check-slo  SLO 违例或样本不足时退出 1\n");
         exit(0);
     } else {
         fwrite(STDERR, "未知参数: {$arg}\n");
@@ -64,15 +64,23 @@ foreach (array_slice($argv, 1) as $arg) {
     }
 }
 
-/** "1h" / "30m" / "7d" / "90" → seconds. */
+/**
+ * "1h" / "30m" / "7d" / "90" → seconds.
+ *
+ * #296: a bare number is SECONDS, as --help has always said. It used to be
+ * multiplied by 3600, so `--since=300` silently asked for 300 hours (12.5
+ * days) instead of five minutes. Only an explicit `h` suffix means hours now.
+ * An unparseable value still falls back to the documented default window.
+ */
 function parseSince(string $s): int {
     if (preg_match('/^(\d+)([smhd]?)$/', $s, $m) !== 1) return 3600;
     $n = (int) $m[1];
     return match ($m[2]) {
         's' => $n,
         'm' => $n * 60,
+        'h' => $n * 3600,
         'd' => $n * 86400,
-        default => $n * 3600,
+        default => $n,
     };
 }
 
@@ -231,19 +239,69 @@ foreach ($durations as $bucket => $list) {
 $ratio = $http['requests'] > 0 ? $http['5xx'] / $http['requests'] : null;
 
 // SLOs (#256), evaluated only when the underlying input exists — an empty
-// window must never read as a pass.
-$slos = [
-    ['machine p95 < 3s',   $p95Machine !== null ? $p95Machine < 3000 : null, $p95Machine !== null ? round($p95Machine) . 'ms' : 'n/a'],
-    ['HTML p95 < 2s',      $p95Html    !== null ? $p95Html    < 2000 : null, $p95Html    !== null ? round($p95Html) . 'ms'    : 'n/a'],
-    ['5xx ratio < 1%',     $ratio      !== null ? $ratio      < 0.01 : null, $ratio      !== null ? sprintf('%.2f%%', $ratio * 100) : 'n/a'],
-    ['slot exhausted = 0', $slots === null ? null : $slots === 0, $slots === null ? 'n/a' : (string) $slots],
+// window must never read as a pass. #296: a percentile is also only meaningful
+// on enough equal-probability samples; fewer than this many is "insufficient",
+// not "pass" (docs/10-OPEN-ISSUES-PLAN.md §C). The threshold is per SLI: the
+// machine and HTML percentiles come from separate samples, so one cannot lend
+// its sample count to the other.
+const MIN_SLO_SAMPLES = 100;
+
+$slos = [];
+foreach ([
+    ['machine p95 < 3s', $p95Machine, 3000, 'ms', count($durations['machine'])],
+    ['HTML p95 < 2s',    $p95Html,    2000, 'ms', count($durations['html'])],
+] as [$label, $p, $limit, $unit, $samples]) {
+    if ($samples < MIN_SLO_SAMPLES) {
+        // A null percentile is covered by this branch too: no samples.
+        $slos[] = [
+            'label'   => $label,
+            'pass'    => null,
+            'value'   => sprintf('insufficient sample (%d/%d)', $samples, MIN_SLO_SAMPLES),
+            'samples' => $samples,
+            'status'  => 'insufficient',
+        ];
+    } else {
+        $ok = $p < $limit;
+        $slos[] = [
+            'label'   => $label,
+            'pass'    => $ok,
+            'value'   => round($p) . $unit,
+            'samples' => $samples,
+            'status'  => $ok ? 'pass' : 'fail',
+        ];
+    }
+}
+// #296: "no data" is not a pass either. A missing access log or an unreadable
+// error log used to render as `·` and still exit 0, which is indistinguishable
+// from a healthy window to whatever runs this from cron.
+$slos[] = [
+    'label'   => '5xx ratio < 1%',
+    'pass'    => $ratio === null ? null : $ratio < 0.01,
+    'value'   => $ratio === null ? 'n/a' : sprintf('%.2f%%', $ratio * 100),
+    'samples' => $http['requests'],
+    'status'  => $ratio === null ? 'unknown' : ($ratio < 0.01 ? 'pass' : 'fail'),
+];
+$slos[] = [
+    'label'   => 'slot exhausted = 0',
+    'pass'    => $slots === null ? null : $slots === 0,
+    'value'   => $slots === null ? 'n/a' : (string) $slots,
+    'samples' => null,
+    'status'  => $slots === null ? 'unknown' : ($slots === 0 ? 'pass' : 'fail'),
 ];
 
 if ($checkSlo) {
     $bad = 0;
-    foreach ($slos as [$label, $ok, $val]) {
-        printf("%s %-22s %s\n", $ok === false ? '✗' : ($ok === null ? '·' : '✓'), $label, $val);
-        if ($ok === false) $bad++;
+    foreach ($slos as $slo) {
+        $mark = match ($slo['status']) {
+            'pass'         => '✓',
+            'fail'         => '✗',
+            'insufficient' => '?',
+            default        => '·',   // unknown / n/a
+        };
+        printf("%s %-22s %s\n", $mark, $slo['label'], $slo['value']);
+        // Anything that is not a demonstrated pass is a non-zero exit: a
+        // violated SLO, an unknown metric, or too few samples to judge.
+        if ($slo['status'] !== 'pass') $bad++;
     }
     exit($bad > 0 ? 1 : 0);
 }
@@ -256,7 +314,7 @@ if ($asJson) {
         'http'     => $http,
         'slot_exhausted' => $slots,
         'cache'    => $cacheRows,
-        'slo'      => array_map(fn($s) => ['label' => $s[0], 'pass' => $s[1], 'value' => $s[2]], $slos),
+        'slo'      => $slos,
         'notes'    => $notes,
     ];
     foreach ($render as $key => $r) {

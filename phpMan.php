@@ -563,19 +563,27 @@ switch ( $mode ) {
         $check['pydoc'] = " checked=\"checked\"";
         if ( $parameter != "" ) {
             $indeterminate = false;
+            // #293: only a cut-off primary lookup is indeterminate. That lookup
+            // is what says "this page does not exist"; the hint fallback below
+            // cannot strengthen or weaken that verdict. getPydocPage() reports
+            // whether its `pydoc3 <name>` run was killed by the timeout.
+            $primaryTimedOut = false;
             $content = cacheOrSearchFallback('pydoc', $parameter, '', $format,
-                function() use ($parameter, $format) { return getPydocPage($parameter, $format); },
-                function() use ($parameter, $format, &$indeterminate) {
+                function() use ($parameter, $format, &$primaryTimedOut) {
+                    return getPydocPage($parameter, $format, $primaryTimedOut);
+                },
+                function() use ($parameter, $format, &$indeterminate, &$primaryTimedOut) {
                     // #282: no shell scan on the page fallback. The primary
                     // `pydoc3 <name>` lookup above already failed, so this call
                     // only supplies a "did you mean" hint — answer it from the
                     // module index (ms) instead of an 8–20s `pydoc3 -k`.
                     $body = getPydocSearchPage($parameter, $format, false);
-                    // Without the scan, an empty body means "the index has
-                    // nothing", which is weaker evidence than a failed lookup:
-                    // keep the negative row short-lived (#248) rather than
-                    // freezing a possibly-unindexed module for 24h.
-                    $indeterminate = ($body === '');
+                    // #293: the old rule was `$body === ''`. An empty body only
+                    // means the index had no hint; it says nothing about whether
+                    // the module exists. Cache the primary lookup's verdict for
+                    // the ordinary 24h, and keep the short TTL only when that
+                    // lookup itself was cut off ("could not determine").
+                    $indeterminate = $primaryTimedOut;
                     return $body;
                 },
                 $isSearchFallback,

@@ -1,7 +1,25 @@
 <?php
-function getPydocPage (string $parameter, string $format = "html"): string {
+/**
+ * #293: did the primary `pydoc3 <name>` lookup get cut off by the command timeout?
+ *
+ * phpManExec() reports the raw exit code. timeout(1) exits 124, and when it has
+ * to SIGKILL, PHP's exec() reports 9 while a shell reports 137 (128+9) — see
+ * src/exec.php. Those are the only outcomes that mean "we did not find out".
+ * A clean non-zero exit is pydoc3 saying the module does not exist: definitive,
+ * and it must keep the ordinary 24h negative TTL.
+ */
+function pydocLookupWasCutOff (?int $returnCode): bool {
+    return in_array($returnCode, [9, 124, 137], true);
+}
+
+function getPydocPage (string $parameter, string $format = "html", ?bool &$timedOut = null): string {
+    $timedOut = false;
     $lines = array();
     phpManExec("pydoc3 ".escapeshellarg($parameter), $lines, $return_code);
+    // #293: report the *primary* lookup's outcome. The caller sets the negative
+    // row's TTL from this, not from whether the hint fallback returned a body:
+    // "the module index has no hint" is not evidence that the page is missing.
+    $timedOut = pydocLookupWasCutOff($return_code);
     if ($return_code !== 0 || count($lines) === 0) {
         return "";
     }

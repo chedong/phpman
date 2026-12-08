@@ -32,7 +32,7 @@ $nap = date('d/M/Y:H:i:s O');
 $errStamp = date('D M j H:i:s Y');   // Apache error log: Wed Nov 25 09:40:50 2026
 
 // ── fixture: 100 sampled machine renders 10..1000ms + 10 unsampled 20s lines,
-//    5 sampled HTML, 1000 requests
+//    100 sampled HTML, 1000 requests
 //    (4 of them 500, 2 of those with a zero-byte body), 2 slot-exhaustion lines
 $mf = [];
 for ($i = 0; $i < 100; $i++) {
@@ -46,7 +46,9 @@ for ($i = 0; $i < 10; $i++) {
     $mf[] = "[{$now}] phpMan: [WEB: https://x/phpMan.php/man/slow{$i}/1/markdown] "
           . "mf mode=man name=slow{$i} sec=1 fmt=markdown elapsed=20000ms peak=2.0MB bytes=900000";
 }
-for ($i = 0; $i < 5; $i++) {
+// #296: the HTML p95 is judged on its own sample, so the fixture needs at
+// least MIN_SLO_SAMPLES of it too — the machine half cannot cover for it.
+for ($i = 0; $i < 100; $i++) {
     $mf[] = "[{$now}] phpMan: [WEB: https://x/phpMan.php/man/h{$i}/1] "
           . "mf mode=man name=h{$i} sec=1 fmt=html elapsed=90ms peak=2.0MB bytes=9000 sampled=1";
 }
@@ -92,8 +94,8 @@ foreach ($snap['render'] ?? [] as $r) {
 }
 assert_equals(110, $byKey['man|markdown']['count'] ?? null, "110 markdown lines counted (100 sampled + 10 threshold)");
 assert_equals(100, $byKey['man|markdown']['sampled'] ?? null, "100 of them are sampled");
-assert_equals(5,   $byKey['man|html']['count'] ?? null, "5 sampled HTML renders counted");
-assert_equals(5,   $byKey['man|html']['sampled'] ?? null, "…and all 5 are flagged sampled");
+assert_equals(100, $byKey['man|html']['count'] ?? null, "100 sampled HTML renders counted");
+assert_equals(100, $byKey['man|html']['sampled'] ?? null, "…and all 100 are flagged sampled");
 
 // Nearest-rank over the 100 sampled values 10..1000 → p50 = 500, p95 = 950.
 // The 10 unsampled 20s lines exist to prove they are excluded: if they leaked
@@ -128,7 +130,7 @@ assert_equals(true,
     array_key_exists('slot_exhausted', $snapNoErr) && $snapNoErr['slot_exhausted'] === null,
     "no error.log → slot_exhausted is null, not 0");
 [$out, $code] = runTool($tool, $tmp, '--check-slo', 'weblog-noerr');
-assert_equals(0, $code, "an unknown slot count is not a violation");
+assert_equals(1, $code, "an unknown slot count exits non-zero — 'no data' is not a pass (#296)");
 assert_contains('· slot exhausted', $out, "…and the SLO renders as · (n/a), not ✓");
 
 // ── Apache's weekday-prefixed, space-padded error-log stamp ──
@@ -165,12 +167,57 @@ assert_contains('quantile="0.95"} 950', $body, "p95 exported with the right valu
 assert_contains('phpman_http_5xx_ratio 0.004000', $body, "5xx ratio exported");
 assert_equals(false, is_file($prom . '.tmp'), "no .tmp is left behind (atomic rename)");
 
+// ── --since units (#296) ──
+// A bare number used to mean hours while --help said seconds, so --since=300
+// selected 300 hours. The textfile exports the parsed window, which is the
+// cheapest way to pin every form.
+echo "\n--- --since units (#296) ---\n";
+$promSince = $tmp . '/metrics/since.prom';
+foreach ([
+    ['300',   300],       // bare number = seconds, not 300 hours
+    ['90s',   90],
+    ['30m',   1800],
+    ['1h',    3600],
+    ['24h',   86400],
+    ['7d',    604800],
+    ['bogus', 3600],      // unparseable keeps the documented 1h default
+] as [$arg, $seconds]) {
+    [$out, $code] = runTool($tool, $tmp, '--since=' . $arg . ' --out=' . escapeshellarg($promSince));
+    $bodySince = (string) @file_get_contents($promSince);
+    assert_contains("phpman_metrics_window_seconds {$seconds}\n", $bodySince,
+        "--since={$arg} → {$seconds}s");
+}
+@unlink($promSince);
+
 // ── an empty window must not read as a pass ──
 echo "\n--- empty window ---\n";
 @unlink($tmp . '/logs/phpman_mf.log');
 [$out, $code] = runTool($tool, $tmp, '--check-slo');
-assert_equals(0, $code, "no telemetry means 'n/a', not a violation");
-assert_contains('n/a', $out, "…and the missing metric says so");
+assert_equals(1, $code, "no telemetry is 'insufficient', not a pass (#296)");
+assert_contains('insufficient sample (0/100)', $out, "…and the missing sample is named");
+
+// ── the sample-size boundary: 99 fails, 100 passes (#296) ──
+echo "\n--- insufficient sample (#296) ---\n";
+$mfSmall = [];
+for ($i = 0; $i < 99; $i++) {
+    $mfSmall[] = "[{$now}] phpMan: [WEB: https://x/phpMan.php/man/a{$i}/1/markdown] "
+               . "mf mode=man name=a{$i} sec=1 fmt=markdown elapsed=100ms peak=2.0MB bytes=100 sampled=1";
+}
+for ($i = 0; $i < 100; $i++) {
+    $mfSmall[] = "[{$now}] phpMan: [WEB: https://x/phpMan.php/man/b{$i}/1] "
+               . "mf mode=man name=b{$i} sec=1 fmt=html elapsed=90ms peak=2.0MB bytes=9000 sampled=1";
+}
+file_put_contents($tmp . '/logs/phpman_mf.log', implode("\n", $mfSmall) . "\n");
+[$out, $code] = runTool($tool, $tmp, '--check-slo');
+assert_equals(1, $code, "99 machine samples is below the minimum — exit non-zero");
+assert_contains('insufficient sample (99/100)', $out, "…and the short metric says how short it is");
+assert_contains('? machine p95', $out, "…marked as undecided, not as ✓ or ✗");
+
+$mfSmall[] = "[{$now}] phpMan: [WEB: https://x/phpMan.php/man/a99/1/markdown] "
+           . "mf mode=man name=a99 sec=1 fmt=markdown elapsed=100ms peak=2.0MB bytes=100 sampled=1";
+file_put_contents($tmp . '/logs/phpman_mf.log', implode("\n", $mfSmall) . "\n");
+[$out, $code] = runTool($tool, $tmp, '--check-slo');
+assert_equals(0, $code, "100 machine samples is enough to decide — the SLO check passes");
 
 // ── cleanup ──
 foreach (glob($tmp . '/metrics/*') ?: [] as $f) @unlink($f);
