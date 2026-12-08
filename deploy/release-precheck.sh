@@ -150,7 +150,12 @@ fi
 # 改了但黄金没变时，硬判据不会触发 —— 那里只打一条警告，不中止。为什么不一并做成
 # 硬失败：无谓的 bump 会让整库缓存失效、部署后瞬间全量重建，正是 #259 那类 503 的
 # 触发条件。硬判据只认"有证据的输出变化"，其余交给人和警告。
-PREV_TAG=$(git describe --tags --abbrev=0 HEAD 2>/dev/null || true)
+# `--match 'v[0-9]*'` is load-bearing: the repo also carries non-release tags
+# (`v`, `time`, `phpMan_2`, `archive/early-llm-removal`). Without it, a stray tag
+# created after the real release is the nearest one `git describe` finds, and the
+# comparison window shrinks until the golden change is outside it — the guard
+# passes exactly when it should stop the release (#288).
+PREV_TAG=$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD 2>/dev/null || true)
 # 没有 src/config.php 的检出（测试夹具里的假仓库）不是 phpman，这条守卫不适用。
 if [ -n "$PREV_TAG" ] && git cat-file -e "HEAD:src/config.php" 2>/dev/null; then
     # 比较**解析出的数值**，不是 diff 行。按 diff 行匹配有两个绕过口：删掉定义
@@ -176,6 +181,15 @@ if [ -n "$PREV_TAG" ] && git cat-file -e "HEAD:src/config.php" 2>/dev/null; then
         fi
         PREV_RV=$RENDERER_VERSION_BASELINE
     fi
+    # A non-numeric baseline (the env override is free-form) would make `-lt`
+    # below fail with an error and evaluate false, silently passing the guard.
+    # Fail closed instead.
+    case "$PREV_RV" in
+        ''|*[!0-9]*)
+            echo "错误：RENDERER_VERSION 基线不是数值：${PREV_RV}" >&2
+            echo "      用 RENDERER_VERSION_BASELINE=<上一版的数值> 重跑。" >&2
+            exit 1 ;;
+    esac
     GOLDEN_CHANGED=$(git diff --name-only "$PREV_TAG"..HEAD -- test/corpus/golden | head -1)
     if [ -n "$GOLDEN_CHANGED" ] && [ "$HEAD_RV" = "$PREV_RV" ]; then
         echo "错误：语料黄金变了，但 RENDERER_VERSION 没有变（仍是 ${HEAD_RV}）。" >&2
@@ -184,6 +198,15 @@ if [ -n "$PREV_TAG" ] && git cat-file -e "HEAD:src/config.php" 2>/dev/null; then
         echo "      黄金变 = 渲染输出变；缓存按 RENDERER_VERSION 失效，不 bump 的话" >&2
         echo "      线上会继续返回旧渲染（v4.12.23 就是这样把修复发了个空）。" >&2
         echo "      在 src/config.php 里 bump RENDERER_VERSION 并写明改了什么，再发布。" >&2
+        exit 1
+    fi
+    # A decrease is a change, but the wrong one: it makes every cache row miss
+    # and then stamps the new renders as an older semantic version. Refuse it
+    # whether or not the golden changed (#288).
+    if [ "$HEAD_RV" -lt "$PREV_RV" ]; then
+        echo "错误：RENDERER_VERSION 回退了（${PREV_RV} → ${HEAD_RV}）。" >&2
+        echo "      版本号只增不减；上一个发布 tag: $PREV_TAG" >&2
+        echo "      把 RENDERER_VERSION 改回不小于 ${PREV_RV} 的值再发布。" >&2
         exit 1
     fi
     if [ -z "$GOLDEN_CHANGED" ] && [ "$HEAD_RV" = "$PREV_RV" ]; then

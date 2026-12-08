@@ -17,7 +17,10 @@
  *     `## [<version>] — <date>`;
  *   - idempotent: if `## [<version>]` already exists, exit 0 and change
  *     nothing. A release re-run after a failed push must not cut twice;
- *   - an empty Unreleased is exit 3 unless --allow-empty. By the time
+ *   - an empty Unreleased is exit 3 unless --allow-empty. "Empty" means blank
+ *     after trimming, not "no line starting with '- '": `*`/`+` bullets,
+ *     indented bullets, paragraphs and blockquotes are real release notes and
+ *     must never be replaced by the placeholder (#295). By the time
  *     `_release-tag` runs, the code is already deployed and verified, so
  *     refusing to tag would leave deployed code with no tag — worse than a
  *     factual placeholder. The release passes --allow-empty and the placeholder
@@ -101,14 +104,16 @@ function changelogCutLines(array $lines, string $version, string $date, string $
     while ($body !== [] && trim($body[0]) === '') array_shift($body);
     while ($body !== [] && trim($body[count($body) - 1]) === '') array_pop($body);
 
-    $hasEntries = false;
-    foreach ($body as $line) {
-        if (str_starts_with($line, '- ')) { $hasEntries = true; break; }
+    // "Has entries" used to mean "has a line starting with '- '". Release notes
+    // written with `*`/`+`, indented bullets, a plain paragraph or a blockquote
+    // (#295) are none of those, so they were replaced with the placeholder while
+    // the real notes were silently dropped. The body is empty only when it is
+    // blank after trimming, which the leading/trailing loop above already did.
+    $hasBody = $body !== [];
+    if (!$hasBody && !$allowEmpty) {
+        changelogFail("[Unreleased] 里没有任何内容。补上发布说明，或显式传 --allow-empty。", 3);
     }
-    if (!$hasEntries && !$allowEmpty) {
-        changelogFail("[Unreleased] 里没有任何 \"- \" 条目。补上发布说明，或显式传 --allow-empty。", 3);
-    }
-    if (!$hasEntries) {
+    if (!$hasBody) {
         $body = [CHANGELOG_EMPTY_LINE];
         fwrite(STDERR, "changelog-cut: 警告：[Unreleased] 为空，写入占位说明（--allow-empty）\n");
     }

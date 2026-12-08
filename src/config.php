@@ -336,7 +336,7 @@ if (!defined('PHPMAN_PYDOC_K_TIMEOUT')) {
 //     written before the deploy holds scan-derived suggestions, or an empty
 //     body where the scan timed out; not_found rows live 24h, so the deploy
 //     alone would keep serving them for a day.
-define('RENDERER_VERSION', 8);  // 7→8: #283 exec 超时判定改变了渲染文案（124 误判修正 / "bound 15s" 移除）
+define('RENDERER_VERSION', 8);  // 7→8：误增 —— #283 只改了 phpManLog() 的错误日志文案，页面渲染输出没有变化（见 #288）。不回退：再变一次又会让全库缓存失效。
 
 // PHPMAN_VERSION — numeric version (e.g. "4.9.19").
 // Set by Makefile in phpMan.php at deploy time; provide fallback for CLI scripts.
