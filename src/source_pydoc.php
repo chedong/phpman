@@ -109,7 +109,8 @@ function pydocSearchLinesFromFts (string $parameter): array {
  *
  * Bare keywords (datab, DataBase) are what the scan is good at: it maps a keyword
  * to the modules whose name *or summary* mentions it — `database` finds grp / pwd /
- * spwd through their summaries — which is the "did you mean" hint a 404 page wants.
+ * spwd through their summaries — which is the "did you mean" hint a search page
+ * wants (#282 removed this scan from the 404 fallback; see getPydocSearchPage()).
  * Full dotted paths are not; see the note in getPydocSearchPage().
  */
 function pydocSearchWorthScanning (string $parameter): bool {
@@ -117,9 +118,9 @@ function pydocSearchWorthScanning (string $parameter): bool {
 }
 
 /**
- * Should this call pay for a live `pydoc3 -k` scan? (#282)
+ * Search/fallback results for a pydoc term.
  *
- * Two independent reasons to skip it:
+ * Two independent reasons to skip the live `pydoc3 -k` scan (#282):
  *   - a dotted path is never worth scanning (see pydocSearchWorthScanning);
  *   - the page-fallback caller already ran the primary `pydoc3 <name>` lookup,
  *     so its scan can only be a "did you mean" hint. Measured over a day of
@@ -130,10 +131,6 @@ function pydocSearchWorthScanning (string $parameter): bool {
  * Search pages keep the scan: the user asked for a search there, and the
  * keyword-to-module mapping is what the scan is genuinely good at.
  */
-function pydocShouldShellScan (string $parameter, bool $allowShellScan = true): bool {
-    return $allowShellScan && pydocSearchWorthScanning($parameter);
-}
-
 function getPydocSearchPage (string $parameter, string $format = "html", bool $allowShellScan = true): string {
     $lines = array();
 
@@ -151,7 +148,7 @@ function getPydocSearchPage (string $parameter, string $format = "html", bool $a
 
     if (!$allowShellScan) {
         // #282: page-fallback caller. Answer the "did you mean" hint from the
-        // module index instead of paying the scan; see pydocShouldShellScan().
+        // module index instead of paying the scan (see getPydocSearchPage()).
         $lines = pydocSearchLinesFromFts($parameter);
         if (empty($lines)) {
             return "";
@@ -238,18 +235,18 @@ function getPydocSearchPage (string $parameter, string $format = "html", bool $a
  * An empty fallback used to render as a bare title (markdown, 45 bytes) or as a
  * completely empty body (json, 0 bytes) — both read as "this page is broken"
  * rather than as "nothing matched". Say what happened, and say why a class or
- * function name can never match: `pydoc3 -k` compares the term against module
- * names and their one-line summaries, not against full docstrings.
- * `BaseHTTPRequestHandler` is a class in http.server, whose summary is just
- * "HTTP server classes." — so it has never been findable this way.
+ * function name can never match: since #282 this fallback compares the term
+ * against **indexed module names only** (the 8–20s `pydoc3 -k` scan, which also
+ * matched summaries, is gone). `BaseHTTPRequestHandler` is a class in
+ * http.server, not a module name, so it has never been findable this way.
  *
  * Only the 404 fallback page calls this. The ?mode=search cascade keeps using the
  * raw empty string as its "no pydoc section" signal, so it must stay unaffected.
  */
 function pydocNoMatchNotice (string $parameter, string $format): string {
-    $reason = 'No Python module matches "' . $parameter . '". This search compares the '
-            . 'term against module names and their one-line summaries, so class and '
-            . 'function names are not found by it.';
+    $reason = 'No Python module matches "' . $parameter . '". This fallback compares '
+            . 'the term against indexed module names only, so class and function names '
+            . '— and words that appear only in a module summary — are not found this way.';
     return noMatchNotice("pydoc", $parameter, $format, $reason);
 }
 

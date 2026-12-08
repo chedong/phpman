@@ -340,8 +340,12 @@ assert_equals(true, isset($mcp['content'][0]['text']), "mcp 保持它自己的�
 assert_equals([], $mcp['structuredContent']['results'] ?? null, "…structuredContent 里 results 仍是空数组");
 
 // 说明必须点出「为什么类名搜不到」——那正是 #252 里被误判的那件事。
-assert_equals(false, strpos($notice['markdown'] ?? '', 'summaries') === false,
-    "说明里点出匹配的是模块名与摘要，类名/函数名搜不到");
+// #282 之后页面兜底只比对索引里的模块名（不再有 pydoc3 -k 的摘要匹配），
+// 所以文案必须如实这么说（#294）。
+assert_contains('indexed module names only', $notice['markdown'] ?? '',
+    "说明里点出只比对索引里的模块名");
+assert_not_contains('one-line summaries', $notice['markdown'] ?? '',
+    "…不再声称比对了「一句话摘要」（#282 已移除扫描）");
 
 // ri 的那半：共用 noMatchNotice()，但 mode 字段必须是 ri。
 $probe = 'require ' . var_export(__DIR__ . '/../../src/util.php', true) . ';'
