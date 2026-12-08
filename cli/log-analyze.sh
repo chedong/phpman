@@ -168,7 +168,7 @@ echo ""
 # ── 2. Top spider IPs ──
 echo "--- Top Spider IPs ---"
 awk '{print $1}' "$SPIDER_TMP" | sort | uniq -c | sort -rn | head -10 | \
-  while read count ip; do
+  while read -r count ip; do
     host=$(host "$ip" 2>/dev/null | awk '{print $NF}' | sed 's/\.$//')
     printf "  %5d  %-18s %s\n" "$count" "$ip" "${host:-unknown}"
   done
@@ -208,7 +208,7 @@ echo ""
 # ── 5. HTTP Status Codes ──
 echo "━━━ 📡 HTTP Status Codes ━━━"
 awk '{print $9}' "$FILTERED" | sort | uniq -c | sort -rn | head -10 | \
-  while read count code; do
+  while read -r count code; do
     case $code in
       200) desc="OK";;
       301) desc="Moved";;
