@@ -130,4 +130,26 @@ $lines = ["{$esc}[1mtail {$esc}[4munder"];
 cleanTerminalOutput($lines);
 assert_equals("**tail _under_**", $lines[0], "行尾补齐闭合（逆序）");
 
+// T19: a state change *after the last text* must not open an emphasis that is
+// closed immediately — "x ESC[1m" used to render "x<b></b>" / "x****" (#292).
+// groff never emits this (every SGR-terminated corpus line ends with ESC[0m),
+// but the state machine must still drop the dead state instead of pairing it.
+echo "\nT19: SGR state change at end of line emits no empty pair\n";
+assert_equals("x", sgrToTags("x{$esc}[1m"), "HTML: 行尾 ESC[1m 不产生空 <b></b>");
+assert_equals("x", sgrToTags("x{$esc}[4m"), "HTML: 行尾 ESC[4m 不产生空 <u></u>");
+assert_equals(
+    "<b>foo </b>",
+    sgrToTags("{$esc}[1mfoo {$esc}[4m"),
+    "HTML: 已打开的粗体正常闭合，行尾新开的下划线丢弃"
+);
+$lines = ["x{$esc}[1m"];
+cleanTerminalOutput($lines);
+assert_equals("x", $lines[0], "Markdown: 行尾 ESC[1m 不产生 x****");
+$lines = ["x{$esc}[4m"];
+cleanTerminalOutput($lines);
+assert_equals("x", $lines[0], "Markdown: 行尾 ESC[4m 不产生 x__");
+$lines = ["{$esc}[1mfoo {$esc}[4m"];
+cleanTerminalOutput($lines);
+assert_equals("**foo **", $lines[0], "Markdown: 已打开的粗体正常闭合，行尾新开的下划线丢弃");
+
 exit(test_summary());
