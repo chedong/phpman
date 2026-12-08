@@ -353,8 +353,8 @@ _release-tag:
 	@RELVER=$$(cat .release-version); \
 	  php cli/changelog-cut.php "$$RELVER" --allow-empty || exit 1; \
 	  if [ -n "$$(git status --porcelain -- CHANGELOG.md)" ]; then \
-	    git add CHANGELOG.md; \
-	    git commit -q -m "chore(release): $$RELVER — CHANGELOG 定版"; \
+	    git add CHANGELOG.md || exit 1; \
+	    git commit -q -m "chore(release): $$RELVER — CHANGELOG 定版" -- CHANGELOG.md || exit 1; \
 	  fi; \
 	  if git rev-parse -q --verify "refs/tags/$$RELVER" >/dev/null; then \
 	    echo "本地已有 $$RELVER（上一次 push 失败留下的），确认它指向 HEAD"; \
@@ -363,7 +363,7 @@ _release-tag:
 	  else \
 	    git tag -a "$$RELVER" -m "$$RELVER"; \
 	  fi; \
-	  if git push origin master "refs/tags/$$RELVER"; then \
+	  if git push --atomic origin master "refs/tags/$$RELVER"; then \
 	    echo "=== 已打 tag 并推送：$$RELVER ==="; \
 	    rm -f .release-version; \
 	  else \

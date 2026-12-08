@@ -108,6 +108,41 @@ assert_equals(0, $rc, "--allow-empty lets the release finish");
 assert_contains('- No user-facing changes documented for this release.', (string) file_get_contents($f2),
     "…with a factual placeholder, not invented notes");
 
+// ── non-dash bodies are release notes too (#295) ──
+echo "\n--- non-dash release notes are preserved (#295) ---\n";
+// "Empty" used to mean "no line starts with '- '". A release written with `*`
+// or `+`, indented bullets, a paragraph, or a blockquote was therefore replaced
+// by the placeholder — the notes were silently dropped. Empty means blank.
+$notes = "# Changelog\n\n## [Unreleased]\n\n### Changed\n"
+       . "* star bullet\n"
+       . "+ plus bullet\n"
+       . "  - indented dash bullet\n"
+       . "    - more indented\n\n"
+       . "A plain paragraph, no bullet at all.\n\n"
+       . "> a blockquote note\n\n"
+       . "## [1.2.2] — 2026-01-01\n\n- old\n";
+$f4 = $tmp . '/notes.md';
+fixture($f4, $notes);
+[$out, $rc] = runCut($script, '1.2.3 --date=2026-02-02 --file=' . escapeshellarg($f4), $err);
+$cutNotes = (string) file_get_contents($f4);
+assert_equals(0, $rc, "非 '- ' 写法的发布说明 → exit 0（不是「空」）");
+foreach (['* star bullet', '+ plus bullet', '  - indented dash bullet',
+          '    - more indented', 'A plain paragraph, no bullet at all.',
+          '> a blockquote note'] as $line) {
+    assert_contains($line, $cutNotes, "说明被搬进新版本段，没被占位文字覆盖: {$line}");
+}
+assert_not_contains('- No user-facing changes documented for this release.', $cutNotes,
+    "…且没有写入占位文字");
+assert_equals(1, substr_count($cutNotes, '## [Unreleased]'), "仍然只有一个 Unreleased 标题");
+
+// Whitespace-only is still empty: the new rule must not turn blank lines into notes.
+$blank = "# Changelog\n\n## [Unreleased]\n\n   \n\t\n\n## [1.2.2] — 2026-01-01\n\n- old\n";
+$f5 = $tmp . '/blank.md';
+fixture($f5, $blank);
+[$out, $rc] = runCut($script, '1.2.3 --date=2026-02-02 --file=' . escapeshellarg($f5), $err);
+assert_equals(3, $rc, "只有空白的 Unreleased 仍然是空（exit 3，需要 --allow-empty）");
+assert_equals($blank, (string) file_get_contents($f5), "…且文件未改动");
+
 // ── note + dry-run ──
 echo "\n--- note / dry-run ---\n";
 $f3 = $tmp . '/note.md';
@@ -150,6 +185,7 @@ assert_equals($real, (string) file_get_contents($repo . '/CHANGELOG.md'), "the r
 
 // ── cleanup ──
 @unlink($tmp . '/changelog.md'); @unlink($tmp . '/empty.md'); @unlink($tmp . '/note.md');
+@unlink($tmp . '/notes.md'); @unlink($tmp . '/blank.md');
 @rmdir($tmp);
 
 exit(test_summary());
