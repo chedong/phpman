@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **发布收尾流程：定版提交现在限定范围、失败即停、原子推送，并可自动带 `Co-Authored-By`（#295）。** `_release-tag` 的 `git commit` 现在带 `-- CHANGELOG.md`，暂存区里其它文件不会被卷进 tag；`git add` / `git commit` 失败立即中止（`|| exit 1`），不会出现 tag 落在没有定版的提交上；`git push --atomic` 让 master 与 tag 要么都成功、要么都不动。定版提交的 `Co-Authored-By` 由 `deploy/coauthor-trailer.sh` 从当前会话推导（版本 / 实际模型 / 域名），`RELEASE_COAUTHOR` 可覆盖，推导不出时不伪造。`changelog-cut` 的空段判定改为「去掉空白后是否为空」，散文 / 引用 / `*` 列表不再被占位说明覆盖；`_release-code` 在**上传之前**用 `--dry-run` 试运行定版，`## [Unreleased]` 被改名或丢失会在部署前失败。
+- **`metrics.php`：`--since` 裸数字按秒、SLO 样本不足不再算通过、采样改为按请求（#296）。** 裸 `--since=300` 原被当成 300 小时，所有 SLO 都在两周窗口上计算；现在与帮助一致，按秒。`--check-slo` 只有「已证明通过」才退出 0：违反、指标未知、或分位不足 `MIN_SLO_SAMPLES`（100）条 sampled 行都会非 0，并分别用 `✗` / `·` / `?` 标出。采样从页面身份改为每个请求独立抽样 —— 按页面会让一个慢页面要么永远进样本、要么永远不进，p95 因而看不到它。`phpman_render_sampled_total` 暴露样本量。
+
 ## [4.12.30] — 2026-12-07
 
 - No user-facing changes documented for this release.

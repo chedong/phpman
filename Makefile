@@ -280,6 +280,9 @@ _release-code:
 	@deploy/next-version.sh $(VERSION) < .release-remote-tags > .release-version.tmp \
 	    && printf 'v%s\n' "$$(cat .release-version.tmp)" > .release-version \
 	    && rm -f .release-version.tmp .release-remote-tags
+	@# #295 (item 6): 守卫 5 只保证 CHANGELOG 干净。如果 `## [Unreleased]` 被改名或
+	@# 删掉，定版会在部署之后才失败 —— 代码上线了却没有 tag。这里在任何 rsync 之前试运行。
+	@php cli/changelog-cut.php "$$(cat .release-version)" --allow-empty --dry-run >/dev/null
 	@echo "=== Deploying $$(cat .release-version) ($(RELEASE_ID)) ==="
 	@# Patch placeholders in phpMan.php (never touches local FILE)
 	@RELVER=$$(cat .release-version); \
@@ -354,7 +357,13 @@ _release-tag:
 	  php cli/changelog-cut.php "$$RELVER" --allow-empty || exit 1; \
 	  if [ -n "$$(git status --porcelain -- CHANGELOG.md)" ]; then \
 	    git add CHANGELOG.md || exit 1; \
-	    git commit -q -m "chore(release): $$RELVER — CHANGELOG 定版" -- CHANGELOG.md || exit 1; \
+	    COAUTHOR="$${RELEASE_COAUTHOR:-$$(sh deploy/coauthor-trailer.sh 2>/dev/null || true)}"; \
+	    if [ -n "$$COAUTHOR" ]; then \
+	      git commit -q -m "chore(release): $$RELVER — CHANGELOG 定版" --trailer "$$COAUTHOR" -- CHANGELOG.md || exit 1; \
+	    else \
+	      echo "提示：没能确定 Co-Authored-By；可用 RELEASE_COAUTHOR='Co-Authored-By: …' 覆盖。" >&2; \
+	      git commit -q -m "chore(release): $$RELVER — CHANGELOG 定版" -- CHANGELOG.md || exit 1; \
+	    fi; \
 	  fi; \
 	  if git rev-parse -q --verify "refs/tags/$$RELVER" >/dev/null; then \
 	    echo "本地已有 $$RELVER（上一次 push 失败留下的），确认它指向 HEAD"; \

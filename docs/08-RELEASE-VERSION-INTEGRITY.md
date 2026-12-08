@@ -100,6 +100,15 @@ git tag -a "v$(VERSION)" -m "v$(VERSION)"; git push origin master "v$(VERSION)"
 - 重复执行幂等：`## [<version>]` 已存在就什么都不做（push 失败后重跑不会切两次）；
 - `CHANGELOG.md` 有未提交改动 → precheck 的**守卫 5** 在任何上传之前拒绝发布，
   避免把无关编辑卷进发布提交，也避免「部署完成才发现打不了 tag」。
+- **定版提交只包含 `CHANGELOG.md`**（`git commit … -- CHANGELOG.md`），`git add` /
+  `git commit` 失败立即中止；**`git push --atomic`** 同时推 master 与 tag，避免
+  tag 成功、master 被拒之后守卫 2 把重试卡死。
+- **上传前试运行定版**：`_release-code` 在部署之前跑
+  `changelog-cut … --dry-run`，`## [Unreleased]` 被改名/删掉会在任何 rsync 之前失败，
+  而不是代码上线之后才发现打不了 tag。
+- **定版提交带 `Co-Authored-By`**：`deploy/coauthor-trailer.sh` 从当前会话读取
+  claude 版本、实际模型与域名；推导不出时只打印提示、照常提交。可用
+  `RELEASE_COAUTHOR='Co-Authored-By: …'` 覆盖。
 
 2026-11-25 之前有 25 个 tag（v4.12.3–v4.12.27）堆在 `[Unreleased]`；一次性补记为
 `## [4.12.27] — 2026-11-18` 一节，并注明是汇总。

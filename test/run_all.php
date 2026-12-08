@@ -43,6 +43,7 @@ $suites = [
         "{$testDir}/unit/test_corpus_render.php",
         "{$testDir}/unit/test_corpus_check.php",
         "{$testDir}/unit/test_changelog_cut.php",
+        "{$testDir}/unit/test_coauthor_trailer.php",
     ],
     "Integration" => [
         "{$testDir}/integration/test_formatter_html.php",
