@@ -401,8 +401,9 @@ function malformedSegmentRedirect (array $segments, int $start, string $mode = "
  *
  * An empty fallback used to render as a bare title (markdown, 45 bytes) or as a
  * completely empty body (json, 0 bytes) — both read as "this page is broken"
- * rather than as "nothing matched", and the page is then served from a 24h
- * negative row, so it stayed that way.
+ * rather than as "nothing matched", and the page is then served from a negative
+ * row (24h; since #293 only a cut-off primary lookup gets the 600s row), so it
+ * stayed that way.
  *
  * The json/mcp shape deliberately stays a real envelope with an empty `results`
  * array — that is the machine-readable "nothing matched" — and carries the

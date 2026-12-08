@@ -216,7 +216,7 @@ curl -X POST "https://www.chedong.com/phpMan.php/mcp" \
 
 #### 2. `cli_search` — Search Documentation
 
-Search across man pages, Python modules, and Ruby classes using FTS5 full-text index with command-line fallback.
+Search across man pages, Python modules, and Ruby classes using the FTS5 full-text index (page names and one-line summaries). On a host whose index was never built, command-line fallbacks (apropos / pydoc3 -k / ri) answer instead; once `make reindex` has run, search is answered by the index alone.
 
 **Input Schema:**
 ```json
@@ -679,7 +679,7 @@ This adds the newly discovered ri classes to `search_fts`, making them searchabl
 - **Python 3 (pydoc3)** — Browse Python module documentation via `pydoc3`
 - **Ruby (ri)** — Browse Ruby class/module documentation via `ri`
 - **Info Pages** — View GNU info documentation
-- **Apropos Search** — Full-text search across man pages, Python modules, and Ruby classes (FTS5 + command-line fallback)
+- **Apropos Search** — Full-text search across man pages, Python modules, and Ruby classes (FTS5 index, built by `make reindex`; command-line fallback only on hosts without an index)
 - **TOC Sidebar** — Two-level floating table of contents for navigation
 - **Markdown Output** — Append `/markdown` for machine-readable format
 - **JSON API** — Append `/json` for structured JSON output with semantic fields
@@ -928,7 +928,9 @@ Python 3, and `ri -l` for Ruby. Typically completes in ~10 seconds for ~14,000 e
 Since v4.11 the sitemap is split in two: an HTML sitemap for search engines and a
 markdown/JSON one for AI bots, plus `llms.txt`. `make reindex` / `make reindex-staging`
 regenerate both together with the search index; `cli/build-sitemap.php` builds them
-standalone:
+standalone. Note the index drifts: a library installed after the last `make reindex`
+is not searchable until the next one (the command-line fallbacks are disabled once
+the index exists — see `docs/04-SEARCH.md` §4.2).
 
 ```bash
 php cli/build-sitemap.php --output sitemap-phpman.xml.gz --formats html

@@ -63,6 +63,13 @@ CLI 脚本用法与 `PHPMAN_HOME` 约定见 `docs/cli.md`。
 
 **Bump `RENDERER_VERSION` whenever a change alters rendered output** — the HTML/markdown/JSON renderers, `formatForOutput()`, `cleanTerminalOutput()`, OSC-8 link handling. Nothing needs purging and there is no re-render herd; existing rows default to the old version and drain gradually through real traffic. `make cache-stats` shows a `stale` count per shard.
 
+**Renderer-change checklist** — the companion to that bump is the golden corpus (#255): `make release` runs `test-corpus`, and guard 4 refuses a release whose corpus golden changed without the bump. When touching a renderer:
+
+1. `php cli/corpus.php render` — replay the frozen raw through the renderers and diff `test/corpus/golden/`.
+2. Review that diff: an intentional output change needs a `RENDERER_VERSION` bump; an accidental one is a bug to fix before the corpus is regenerated.
+3. If the change is intentional, regenerate the golden and commit it **in the same commit** as the renderer change.
+4. `make test-corpus` before pushing.
+
 Do **not** reintroduce a schema-version stamp alongside it. `CACHE_SCHEMA_VERSION` and both migration ladders were removed in v4.12.0 (`91cb020`): each cache DB now creates its schema with `CREATE ... IF NOT EXISTS` on every open, so an additive change needs no migration, and the stamps that used to record the shape (`meta.schema_version`, `PRAGMA user_version`) existed only so a rolled-back deploy could re-stamp and re-migrate — that rollback provision is gone. Do not auto-derive `RENDERER_VERSION` from a deploy stamp or source hash either; that would invalidate on every deploy, including ones that cannot change a byte of output.
 
 History not to repeat: schema v5→v6 dropped `cache.generator_version`, which stored `GIT_DESCRIBE` on every `set()` — nothing ever read it, so it invalidated nothing. **A version is only worth storing if `get()` filters on it.**

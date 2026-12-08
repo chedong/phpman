@@ -115,7 +115,7 @@ its source.
 ### 2.3 Build Steps
 
 ```
-1. DROP + CREATE search_fts (much faster than DELETE FROM)
+1. DELETE FROM search_fts inside the rebuild transaction
 2. DELETE FROM search_index_meta
 
 3. Traverse man sections 1-9, n:
@@ -222,9 +222,9 @@ getSearchPage($parameter, $section, $format)
     ↓
 1. Build FTS5 query: buildFtsQuery($parameter)
     ↓
-2. FTS5 available? (search_index_meta has data)
-    ├── YES → SELECT FROM search_fts WHERE MATCH :q
-    │         ORDER BY rank LIMIT 300    ← includes pydoc/ri sections
+2. FTS5 available? (search_index_meta has data — `sourceIsIndexed()` per source)
+    ├── YES → SELECT FROM search_fts WHERE {name description} : (:q)
+    │         ORDER BY rank LIMIT 500    ← includes pydoc/ri sections
     │         Route by section:
     │           section='pydoc' → $pydocFtsLines
     │           section='ri'    → $riFtsLines
@@ -241,22 +241,26 @@ getSearchPage($parameter, $section, $format)
               + <h2>Ruby (ri)</h2> + $riFtsLines (or getRiSearchPage)
 ```
 
-### 4.2 Search Cascade — pydoc3 and ri Command-Line Fallback
+### 4.2 Search Cascade — Command-Line Fallback Is Gated by `sourceIsIndexed()` (#280, #282)
 
-The FTS5 query already routes all 3 sources inside `getSearchPage()`. Cascade only fires when FTS5 has no hits for a source:
+The FTS5 query already routes all 3 sources inside `getSearchPage()`. Since #280/#282 the cascade no longer shells out when the index covers the source:
 
 ```
 search case (wrapped in cacheOrExecute):
     ↓
-getSearchPage()       → one FTS5 query
+getSearchPage()       → one FTS5 query ({name description} : …)
     → $lines (man), $pydocFtsLines, $riFtsLines
     ↓
 $pydocFtsLines non-empty? → use FTS5 pydoc results
-    └── empty → getPydocSearchPage() → FTS pydoc index (or pydoc3 -k for bare terms)
+    └── empty && !sourceIsIndexed('pydoc') → getPydocSearchPage()
+        (on an indexed host the shell scan never runs; #282 removed it
+         from the page fallback too)
     ↓
 $riFtsLines non-empty?    → use FTS5 ri results
-    └── empty → getRiSearchPage() → ri command
+    └── empty && !sourceIsIndexed('ri') → getRiSearchPage()
 ```
+
+`sourceIsIndexed()` keys on `search_index_meta` row presence, so a fresh install without an index keeps the command-line fallbacks. `man`'s `apropos` fallback is deliberately kept in all cases (0.03s, and it covers pages installed after the last rebuild).
 
 ### 4.3 getRiSearchPage() — "not found" Filtering
 
@@ -294,15 +298,13 @@ When the search parameter is section-only format (e.g., `(1)`, `(3pm)`, `(n)`), 
 
 **Performance**: apropos depends on the whatis/mandb database. First request may take 15-30s. Results are cached via `cacheOrExecute` to SQLite (~500KB); subsequent requests ~4s. The bottleneck is apropos database quality, not the phpMan cache layer.
 
-### 4.6 pydoc Fallback — Dotted Names Skip `pydoc3 -k` (#247)
+### 4.6 pydoc Fallback — Dotted Names Skip the Scan (#247, #282)
 
-`getPydocSearchPage()` does **not** always run `pydoc3 -k`:
+`getPydocSearchPage()` does **not** run `pydoc3 -k` for dotted names:
 
-- **Bare terms** (`datab`, `DataBase`) still scan. That is the case the scan is good at — it matches module *summaries* as well as names, so `database` finds `grp` / `pwd` / `spwd`.
-- **Dotted terms** (`sos.report.plugins.kafka`) skip the scan and answer from the FTS pydoc index. `pydoc3 -k` costs 10–14s whether or not it matches (it imports every module on the path to build its summary list); across production dotted 404s, 1,336 returned an empty body against 72 that returned a list.
-- **On timeout** (`timeout(1)` exit 124), it also falls back to the FTS pydoc index rather than returning empty, and sets `$timedOut` so the caller does not treat the result as "does not exist".
-
-The check is `pydocSearchWorthScanning()` and it lives **inside** the shared `getPydocSearchPage()`, so it also applies when the `?mode=search` cascade calls that function — a dotted *search keyword* will not trigger a `-k` scan either.
+- **Dotted terms** (`sos.report.plugins.kafka`) skip the scan and answer from the FTS pydoc index only. `pydoc3 -k` costs 10–14s whether or not it matches (it imports every module on the path to build its summary list); across production dotted 404s, 1,336 returned an empty body against 72 that returned a list.
+- **Bare terms** used to scan, but since #282 the *page* fallback no longer runs `pydoc3 -k` at all — the hint comes from the FTS pydoc index (module names only; no summaries are indexed). On a host whose index is absent, the scan still runs (`sourceIsIndexed()` gates it).
+- **On timeout** of the scan (`timeout(1)` exit 124), the FTS pydoc index still supplies the hint, and `$timedOut` lets the caller avoid caching the result as "does not exist" (#293: only a cut-off *primary* lookup is indeterminate).
 
 ---
 
