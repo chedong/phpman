@@ -163,10 +163,13 @@ test-unit:
 # Golden-corpus gate (#255, test/corpus/check.php). Deliberately NOT folded
 # into `test` or `test-unit`: those run on every CI matrix leg and must stay
 # fast, while the corpus re-render only matters when src/ renderers change.
-# Exits 0 with `[SKIP] no corpus` while test/corpus/raw/ is empty (Task 8
-# captures the real pages); after that it fails on any golden/fingerprint/
-# token/JSON/XHTML drift. The xhtml check needs xmllint (libxml2-utils) —
+# The corpus is committed, so a missing/empty pages.txt, an empty raw/, or any
+# golden/fingerprint/token/JSON/VERSIONS-sha256/XHTML drift fails the gate —
+# no bootstrap SKIP (#291). The xhtml check needs xmllint (libxml2-utils) —
 # CI installs it; without it that one check SKIPs.
+#
+# It IS a prerequisite of release/release-reindex (#287): shipping a renderer
+# change with stale goldens must fail before anything is deployed.
 test-corpus:
 	php test/corpus/check.php
 
@@ -387,10 +390,10 @@ _release-tag:
 # would claim a release that never worked. The verifier is read-only HTTP and
 # never rolls back on its own (a broken verifier must not be able to roll back
 # production); it just refuses to let the release finish.
-release: test test-unit _release-code _verify-release
+release: test test-unit test-corpus _release-code _verify-release
 	@$(MAKE) _release-tag
 
-release-reindex: test test-unit _release-code
+release-reindex: test test-unit test-corpus _release-code
 	@echo "=== Rebuilding production search index ==="
 	ssh -p $(DEMO_PORT) $(SSH_CONTROL) $(DEMO_HOST) \
 		"cd $(DEMO_HOME)/.phpman && php cli/build-index.php --cron"

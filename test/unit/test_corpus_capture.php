@@ -1,8 +1,11 @@
 <?php
 /**
- * Unit tests: golden-corpus capture (#255, Task 3)
+ * Unit tests: golden-corpus capture (#255, Task 3; #290)
  *   corpusBuildCommand() — 每个 manifest 条目对应的 shell 命令
+ *   corpusVersionCommands() — pod2text 版本走 Pod::Text（无 --version）
  *   corpusVersionsText() — VERSIONS.md 正文，缺失工具写 "(unavailable)"
+ *   corpusRunCaptureCommand()/corpusCaptureFailure() — 保留字节流 + 退出码，
+ *     识别非零退出、空输出与 stdout 上的 illegal option 报错
  *
  * 同时验证：require cli/corpus.php 不会执行主流程
  * （主流程由 realpath($argv[0]) === __FILE__ 守卫），
@@ -49,5 +52,40 @@ assert_contains('man 2.12.0', $md, "man 版本原文保留");
 assert_contains('GNU groff version 1.23.0', $md, "groff 版本原文保留");
 assert_contains('(unavailable)', corpusVersionsText(['pod2text'=>false]), "命令不存在（false）写 (unavailable)");
 assert_contains('(unavailable)', corpusVersionsText(['pod2text'=>'']), "空输出也写 (unavailable)");
+
+echo "\n--- corpusVersionCommands()：pod2text 没有 --version（#290） ---\n";
+$versionCmds = corpusVersionCommands();
+assert_equals(
+    "perl -MPod::Text -e 'print \$Pod::Text::VERSION'",
+    $versionCmds['pod2text'],
+    "pod2text 版本改问 Pod::Text"
+);
+assert_not_contains('pod2text --version', $versionCmds['pod2text'], "不再调用不存在的 pod2text --version");
+assert_equals('man --version', $versionCmds['man'], "man 版本命令不变");
+assert_equals('groff --version', $versionCmds['groff'], "groff 版本命令不变");
+assert_equals('perl -v', $versionCmds['perl'], "perl 版本命令不变");
+
+echo "\n--- corpusRunCaptureCommand()：字节流与退出码（#290） ---\n";
+$res = corpusRunCaptureCommand("printf 'a\\nb\\n'");
+assert_equals(0, $res['rc'], "成功命令退出码 0");
+assert_equals("a\nb\n", $res['bytes'], "stdout 原样保留（含行尾换行，不按行重写）");
+$res = corpusRunCaptureCommand("sh -c 'exit 7'");
+assert_equals(7, $res['rc'], "非零退出码透传");
+
+echo "\n--- corpusCaptureFailure()：检查退出码与输出（#290） ---\n";
+assert_equals('', corpusCaptureFailure("NAME\n       ls\n", 0), "正常输出视为成功");
+assert_contains('status 1', corpusCaptureFailure('whatever', 1), "非零退出码被识别");
+assert_contains('empty', corpusCaptureFailure('', 0), "空输出被识别");
+assert_contains('illegal option',
+    corpusCaptureFailure("man: illegal option -- T\n", 0),
+    "BSD man 的 stdout 报错被识别（即使退出 0）");
+assert_contains('Unknown option',
+    corpusCaptureFailure("Unknown option: version\n", 0),
+    "Unknown option 风格的 stdout 报错被识别");
+assert_equals(
+    '',
+    corpusCaptureFailure("NAME\n       mentions an illegal option in passing\n", 0),
+    "正文深处的 illegal option 不误判（只看首个非空行）"
+);
 
 exit(test_summary());

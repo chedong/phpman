@@ -8,10 +8,12 @@
  *   - golden md 被改坏 → exit 1，输出含 [FAIL] <id> golden-md 与行号差异；
  *   - fingerprint 被改坏 → exit 1，输出含 [FAIL] <id> fingerprint；
  *   - 修好 → exit 0；
- *   - 无 manifest / manifest 零条目 → [SKIP] no corpus，exit 0（bootstrap 态）；
+ *   - 无 manifest / manifest 零条目 → [FAIL] corpus，exit 1（#291：语料已入库，
+ *     缺失或空清单不再是 bootstrap 态，静默 SKIP 是假绿）；
  *   - manifest 有条目但 raw/ 空 → corpus 级 [FAIL]，exit 1（整分支评审修订：
  *     raw/ 已入库，此时 SKIP 是假绿——语料被删或路径错必须红）；
- *   - manifest 条目缺 raw（其余页有 raw）→ [FAIL] <id> raw，exit 1。
+ *   - manifest 条目缺 raw（其余页有 raw）→ [FAIL] <id> raw，exit 1；
+ *   - VERSIONS.md 缺失或某页 sha256 不符 → [FAIL] versions，exit 1（#290）。
  *
  * Task 6 增加 xhtml 检查（整页 showHeader + formatManPerlDoc + showFooter，
  * 用本机 xmllint --noout --nonet --dtdvalid 校验随仓库离线解析的 XHTML 1.0
@@ -77,6 +79,19 @@ mkdir($tmp . '/raw', 0777, true);
 file_put_contents($tmp . '/pages.txt', "# id\ttool\tname\tsection\ncheck-demo\tman\tdemo\t1\n");
 file_put_contents($tmp . '/raw/check-demo.txt', RAW_PAGE);
 
+/**
+ * 写入与 raw 字节一致的 VERSIONS.md（#290）：check 会核对每页 sha256。
+ */
+function write_versions_fixture(string $dir, string $id, string $raw): void {
+    file_put_contents(
+        $dir . '/VERSIONS.md',
+        "# Tool versions\n\n- php: " . PHP_VERSION . "\n\n## Pages\n\n"
+        . "| id | bytes | sha256 |\n|---|---|---|\n"
+        . "| {$id} | " . strlen($raw) . ' | ' . hash('sha256', $raw) . " |\n"
+    );
+}
+write_versions_fixture($tmp, 'check-demo', RAW_PAGE);
+
 echo "--- 前置：render 生成黄金 ---\n";
 [$rc, $out] = run_php($render, ['render', '--out=' . $tmp]);
 assert_equals(0, $rc, "render 子进程退出码 0");
@@ -113,6 +128,26 @@ file_put_contents($mdPath, $mdOriginal);
 [$rc, $out] = run_php($check, ['--corpus=' . $tmp]);
 assert_equals(0, $rc, "修好后退出码 0");
 assert_not_contains('[FAIL]', $out, "修好后无 [FAIL]");
+
+echo "\n--- VERSIONS.md sha256 改坏：exit 1，[FAIL] versions（#290） ---\n";
+$versionsPath = $tmp . '/VERSIONS.md';
+$versionsOriginal = (string)file_get_contents($versionsPath);
+file_put_contents($versionsPath, preg_replace(
+    '/\| check-demo \| \d+ \| [0-9a-f]{64} \|/',
+    '| check-demo | ' . strlen(RAW_PAGE) . ' | ' . str_repeat('0', 64) . ' |',
+    $versionsOriginal
+));
+[$rc, $out] = run_php($check, ['--corpus=' . $tmp]);
+assert_equals(1, $rc, "sha256 不符退出码 1");
+assert_contains('[FAIL] versions: check-demo sha256 mismatch', $out, "报出 sha256 不符的页");
+file_put_contents($versionsPath, $versionsOriginal);
+
+echo "\n--- VERSIONS.md 缺失：exit 1，[FAIL] versions（#290） ---\n";
+unlink($versionsPath);
+[$rc, $out] = run_php($check, ['--corpus=' . $tmp]);
+assert_equals(1, $rc, "VERSIONS.md 缺失退出码 1");
+assert_contains('[FAIL] versions: VERSIONS.md missing', $out, "缺失的 provenance 记录是失败，不是 SKIP");
+file_put_contents($versionsPath, $versionsOriginal);
 
 // 本机没有 xmllint：xhtml 检查在生产里会记 SKIP，这里的 xhtml 断言同样整体
 // 跳过、打印 [SKIP] xhtml——下面的 [PASS] 断言依赖 xmllint 真实存在，不能在
@@ -163,26 +198,28 @@ if (trim((string)shell_exec('command -v xmllint 2>/dev/null')) === '') {
     assert_not_equals('', trim($res2['output']), "失败时给出 xmllint 诊断（前 5 行）");
 }
 
-echo "\n--- 无 manifest / 零条目：[SKIP] no corpus，exit 0 ---\n";
-// 修订后的 ruling：只有"没有语料"（无 manifest 或 manifest 零条目）才 SKIP；
-// 有条目但 raw 空 = 语料被删或路径错，必须红（见下节）。
+echo "\n--- 无 manifest / 零条目：[FAIL] corpus，exit 1（#291） ---\n";
+// 语料已入库：缺失或空清单意味着语料被删或 --corpus 路径错，必须红。
+// 旧的 "没有语料就 SKIP" ruling 早于语料提交，会假绿（同 d150613 对空 raw/）。
 $tmp2 = sys_get_temp_dir() . '/phpman-check-empty-' . getmypid();
 if (is_dir($tmp2)) {
     foreach (glob($tmp2 . '/*/*') ?: [] as $f) { unlink($f); }
+    @unlink($tmp2 . '/pages.txt');
+    @unlink($tmp2 . '/VERSIONS.md');
     @rmdir($tmp2 . '/raw');
     @rmdir($tmp2 . '/golden');
     @rmdir($tmp2);
 }
 mkdir($tmp2 . '/raw', 0777, true);
 [$rc, $out] = run_php($check, ['--corpus=' . $tmp2]);
-assert_equals(0, $rc, "无 manifest 退出码 0");
-assert_contains('[SKIP] no corpus', $out, "无 manifest 输出 [SKIP] no corpus");
+assert_equals(1, $rc, "无 manifest 退出码 1");
+assert_contains('[FAIL] corpus: manifest missing', $out, "缺失清单报 corpus 级 FAIL");
 
-// manifest 只有注释行 = 零条目，同样是 bootstrap 态
+// manifest 只有注释行 = 零条目，同样是语料被删，不能 SKIP
 file_put_contents($tmp2 . '/pages.txt', "# id\ttool\tname\tsection\n");
 [$rc, $out] = run_php($check, ['--corpus=' . $tmp2]);
-assert_equals(0, $rc, "manifest 零条目退出码 0");
-assert_contains('[SKIP] no corpus', $out, "manifest 零条目输出 [SKIP] no corpus");
+assert_equals(1, $rc, "manifest 零条目退出码 1");
+assert_contains('[FAIL] corpus: manifest has no entries', $out, "零条清单报 corpus 级 FAIL");
 
 echo "\n--- manifest 有条目但 raw/ 空：exit 1（不再静默 SKIP） ---\n";
 file_put_contents($tmp2 . '/pages.txt', "# id\ttool\tname\tsection\nnothing\tman\tnope\t1\n");
@@ -205,10 +242,14 @@ assert_contains('[OK] check-demo', $out, "其余页仍报 [OK]");
 
 // --- 清理 ---
 foreach (glob($tmp . '/*/*') ?: [] as $f) { unlink($f); }
+@unlink($tmp . '/pages.txt');
+@unlink($tmp . '/VERSIONS.md');
 @rmdir($tmp . '/raw');
 @rmdir($tmp . '/golden');
 @rmdir($tmp);
 foreach (glob($tmp2 . '/*/*') ?: [] as $f) { unlink($f); }
+@unlink($tmp2 . '/pages.txt');
+@unlink($tmp2 . '/VERSIONS.md');
 @rmdir($tmp2 . '/raw');
 @rmdir($tmp2 . '/golden');
 @rmdir($tmp2);

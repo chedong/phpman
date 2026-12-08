@@ -71,6 +71,7 @@ assert_contains('golden/test-page.md', $stdout, "render 输出提到黄金文件
 // --- 清理 ---
 foreach (glob($tmp . '/raw/*') ?: [] as $f) { unlink($f); }
 foreach (glob($tmp . '/golden/*') ?: [] as $f) { unlink($f); }
+@unlink($tmp . '/pages.txt');
 @rmdir($tmp . '/raw');
 @rmdir($tmp . '/golden');
 @rmdir($tmp);

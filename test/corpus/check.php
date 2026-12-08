@@ -6,14 +6,19 @@
  *   php test/corpus/check.php [--corpus=DIR]
  *
  * Re-renders every frozen raw page through the real renderers and compares
- * against the committed goldens. Five checks per manifest entry, each printed
- * as `[FAIL] <id> <check>: <reason>` when it fails:
+ * against the committed goldens. Five checks per manifest entry, plus one
+ * corpus-level check, each printed as `[FAIL] <id> <check>: <reason>` (the
+ * corpus-level failures are `[FAIL] versions: ...` / `[FAIL] corpus: ...`)
+ * when it fails:
  *   golden-md      — re-rendered markdown vs golden/<id>.md, byte-for-byte
  *                    (mismatch prints the first differing line number and up
  *                    to 3 differing line pairs)
- *   tokens         — every token of corpusNormalizeText(raw) must appear in
- *                    the HTML rendering (corpusTextFromHtml), as a counted
- *                    multiset via corpusMissingTokens()
+ *   tokens         — bidirectional token multiset: every token of
+ *                    corpusNormalizeText(raw) must appear in the HTML
+ *                    rendering (corpusTextFromHtml) AND vice versa, each as a
+ *                    counted multiset via corpusMissingTokens(). The reverse
+ *                    direction catches HTML-only regressions (duplicated
+ *                    lines, invented text) that forward coverage cannot see.
  *   fingerprint    — jsonStructureFingerprint(buildJsonData(...)) vs
  *                    golden/<id>.fingerprint
  *   json-contract  — formatToJSON() output: json_decode non-null, 'sections'
@@ -28,6 +33,10 @@
  *                    (CI installs libxml2-utils, other environments may not),
  *                    and when it runs clean the summary line is
  *                    `[PASS] xhtml (N page(s) dtd-valid)`
+ *   versions       — corpus-level: every manifest entry's raw file must match
+ *                    its row in VERSIONS.md (sha256, and the recorded byte
+ *                    count). A missing VERSIONS.md or a missing row is a
+ *                    failure: the provenance record is part of the corpus.
  *
  * DTD vendoring (Task 6): the four W3C files in test/corpus/dtd/ were
  * downloaded byte-for-byte on 2026-11-06 from W3C (all HTTP 200 at download
@@ -51,14 +60,15 @@
  *
  * All checks pass → exit 0. Any failure → exit 1.
  *
- * Empty corpus (controller ruling, revised by whole-branch review): a corpus
- * dir with no manifest, or a manifest with zero entries, is the genuine
- * bootstrap state — print `[SKIP] no corpus` and exit 0. But a manifest WITH
- * entries whose raw/ is empty (or missing) means the corpus was deleted or a
- * path is wrong — exactly when the gate must go red: print
- * `[FAIL] corpus: manifest lists N page(s) but raw/ is empty (or missing)`
- * and exit 1. (The original ruling — skip whenever raw/ was empty — predates
- * the corpus being committed and would have false-passed that state.)
+ * Empty corpus: the corpus is committed, so a missing or empty manifest is
+ * not a bootstrap state any more — it means the corpus was deleted or the
+ * --corpus path is wrong, exactly when the gate must go red (#291, same
+ * reasoning as d150613 for empty raw/): `[FAIL] corpus: manifest missing: …`
+ * or `[FAIL] corpus: manifest has no entries: …`, exit 1. A manifest WITH
+ * entries whose raw/ is empty (or missing) fails the same way:
+ * `[FAIL] corpus: manifest lists N page(s) but raw/ is empty (or missing)`.
+ * The old "skip whenever there is no manifest / raw is empty" ruling predates
+ * the corpus landing in the repo and would have false-passed those states.
  *
  * Environment isolation mirrors cli/corpus.php render (Task 4): the constants
  * are defined BEFORE the bootstrap require, so the golden comparison cannot
@@ -113,7 +123,8 @@ function corpusCheckDiffDetail(array $expectedLines, array $actualLines): array 
 /**
  * Split raw bytes into renderer input lines, exactly like cli/corpus.php
  * render: preg_split on \n, drop the single trailing empty element the
- * trailing newline produces (exec() semantics). The pattern is a literal,
+ * trailing newline produces, then rtrim every line (exec() semantics — it
+ * never keeps trailing whitespace on a line; #291). The pattern is a literal,
  * so preg_split cannot return false here.
  *
  * @return string[]
@@ -127,7 +138,78 @@ function corpusCheckLines(string $raw): array {
     if ($lines !== [] && end($lines) === '') {
         array_pop($lines);
     }
-    return $lines;
+    return array_map(static fn(string $line): string => rtrim($line), $lines);
+}
+
+/**
+ * Parse the `## Pages` table of VERSIONS.md (#290):
+ *   | id | bytes | sha256 |
+ *   |---|---|---|
+ *   | man-ls | 9680 | bbdc… |
+ *
+ * @return array<string, array{bytes: int, sha256: string}> id => row
+ */
+function corpusCheckVersionsTable(string $text): array {
+    $rows = [];
+    $inPages = false;
+    foreach (preg_split('/\n/', $text) as $line) {
+        $trimmed = trim($line);
+        if (preg_match('/^##\s+Pages\b/', $trimmed) === 1) {
+            $inPages = true;
+            continue;
+        }
+        if ($inPages && preg_match('/^##\s+/', $trimmed) === 1) {
+            break;
+        }
+        if (!$inPages) {
+            continue;
+        }
+        if (preg_match('/^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*([0-9a-fA-F]{64})\s*\|$/', $trimmed, $m) === 1) {
+            $rows[$m[1]] = ['bytes' => (int)$m[2], 'sha256' => strtolower($m[3])];
+        }
+    }
+    return $rows;
+}
+
+/**
+ * Verify every manifest entry against VERSIONS.md: the recorded sha256 must
+ * match the frozen raw bytes (and the recorded byte count must agree with
+ * them). Rows are only compared for entries whose raw file is readable — a
+ * missing raw file is reported by the per-page `raw` check instead.
+ *
+ * @param array<int, array{id: string, tool: string, name: string, section: string}> $entries
+ * @return string[] failure reasons, empty when the provenance record matches
+ */
+function corpusCheckVersionsVerify(string $versionsFile, array $entries, string $rawDir): array {
+    if (!is_file($versionsFile)) {
+        return ['VERSIONS.md missing: ' . $versionsFile];
+    }
+    $text = file_get_contents($versionsFile);
+    if ($text === false) {
+        return ['cannot read VERSIONS.md: ' . $versionsFile];
+    }
+    $rows = corpusCheckVersionsTable($text);
+    $failures = [];
+    foreach ($entries as $entry) {
+        $id = $entry['id'];
+        $rawFile = $rawDir . '/' . $id . '.txt';
+        $raw = is_file($rawFile) ? file_get_contents($rawFile) : false;
+        if ($raw === false || $raw === '') {
+            continue; // the per-page raw check reports this
+        }
+        if (!isset($rows[$id])) {
+            $failures[] = "{$id} has no row in VERSIONS.md";
+            continue;
+        }
+        $sha = hash('sha256', $raw);
+        if ($rows[$id]['sha256'] !== $sha) {
+            $failures[] = "{$id} sha256 mismatch (VERSIONS.md {$rows[$id]['sha256']}, raw {$sha})";
+        } elseif ($rows[$id]['bytes'] !== strlen($raw)) {
+            $failures[] = "{$id} byte count mismatch (VERSIONS.md {$rows[$id]['bytes']}, raw "
+                . strlen($raw) . ')';
+        }
+    }
+    return $failures;
 }
 
 // ---------------------------------------------------------------------------
@@ -303,21 +385,35 @@ function corpusCheckPage(array $entry, string $rawDir, string $goldenDir): array
         }
     }
 
-    // 2. tokens — every normalized raw token must survive into the HTML text.
+    // 2. tokens — bidirectional multiset: every normalized raw token must
+    //    survive into the HTML text, and the HTML must not invent tokens the
+    //    raw never had (duplicated lines, stray anchors, ...). Both directions
+    //    use the same counted-multiset helper (#287).
     $linesHtml = $lines;
     $html = formatManPerlDoc($linesHtml, $mode);
-    $missing = corpusMissingTokens(
-        corpusTokens(corpusNormalizeText($raw)),
-        corpusTokens(corpusTextFromHtml($html))
-    );
-    if ($missing !== []) {
-        $shown = array_slice($missing, 0, 8);
-        $fails['tokens'] = [
-            'reason' => count($missing) . ' raw token(s) missing from rendered HTML: '
+    $rawTokens = corpusTokens(corpusNormalizeText($raw));
+    $htmlTokens = corpusTokens(corpusTextFromHtml($html));
+    $missing = corpusMissingTokens($rawTokens, $htmlTokens);
+    // Reverse direction uses the raw WITH its header/footer lines: those are
+    // real raw content and the HTML renders them, so only the forward check
+    // may drop them (tool families disagree on their presence).
+    $rawTokensAll = corpusTokens(corpusNormalizeText($raw, false));
+    $extra = corpusMissingTokens($htmlTokens, $rawTokensAll);
+    if ($missing !== [] || $extra !== []) {
+        $parts = [];
+        if ($missing !== []) {
+            $shown = array_slice($missing, 0, 8);
+            $parts[] = count($missing) . ' raw token(s) missing from rendered HTML: '
                 . implode(' ', $shown)
-                . (count($missing) > count($shown) ? ' ...' : ''),
-            'detail' => [],
-        ];
+                . (count($missing) > count($shown) ? ' ...' : '');
+        }
+        if ($extra !== []) {
+            $shown = array_slice($extra, 0, 8);
+            $parts[] = count($extra) . ' rendered token(s) absent from raw: '
+                . implode(' ', $shown)
+                . (count($extra) > count($shown) ? ' ...' : '');
+        }
+        $fails['tokens'] = ['reason' => implode('; ', $parts), 'detail' => []];
     }
 
     // 3. fingerprint — structural JSON fingerprint vs golden.
@@ -400,22 +496,23 @@ function corpusCheckMain(array $argv): int {
         }
     }
 
-    // No manifest = genuine bootstrap state → skip, not fail (controller
-    // ruling, revised by whole-branch review).
+    // The corpus is committed: a missing/empty manifest means it was deleted
+    // or --corpus points at the wrong place. That is a red gate, not a
+    // bootstrap skip (#291).
     $manifestFile = $corpusDir . '/pages.txt';
     if (!is_file($manifestFile)) {
-        echo "[SKIP] no corpus\n";
-        return 0;
+        echo "[FAIL] corpus: manifest missing: {$manifestFile}\n";
+        return 1;
     }
 
     // corpusReadManifest lives in the standalone normalize lib (no bootstrap
-    // needed) — read it before deciding on raw/ so the empty-manifest skip
-    // and the manifest-vs-raw mismatch failure both key off the real count.
+    // needed) — read it before deciding on raw/ so the empty-manifest failure
+    // and the manifest-vs-raw mismatch both key off the real count.
     require_once __DIR__ . '/normalize.php';
     $entries = corpusReadManifest($manifestFile);
     if (count($entries) === 0) {
-        echo "[SKIP] no corpus\n";
-        return 0;
+        echo "[FAIL] corpus: manifest has no entries: {$manifestFile}\n";
+        return 1;
     }
 
     // Manifest has entries but nothing frozen: the corpus was deleted or a
@@ -439,6 +536,14 @@ function corpusCheckMain(array $argv): int {
     $goldenDir = $corpusDir . '/golden';
     $nFail = 0;
     $nPages = 0;
+
+    // Provenance gate (#290): the frozen bytes must be the ones VERSIONS.md
+    // records. Runs before the per-page loop because it is corpus-level.
+    foreach (corpusCheckVersionsVerify($corpusDir . '/VERSIONS.md', $entries, $rawDir) as $reason) {
+        $nFail++;
+        echo "[FAIL] versions: {$reason}\n";
+    }
+
     foreach ($entries as $entry) {
         $id = $entry['id'];
         $nPages++;

@@ -14,7 +14,9 @@
  *   连续空行压成一个 → trim。页眉/页脚判定：一条
  *   preg_match('/^[A-Z0-9][A-Z0-9_.:\-]*\(\d[a-z]*\)\s/', $line)；只有当
  *   同一行文本在首、末各出现一次时才丢弃（array_search 比较首末非空行），
- *   避免误删 perldoc 正文。
+ *   避免误删 perldoc 正文。$dropHeaders=false 时保留页眉页脚——check.php
+ *   的反向 token 检查用它：HTML 会照常渲染 raw 里的页眉，反向比较必须以
+ *   完整 raw 为基准，否则页眉会被误报为 "HTML 多出的词"。
  * - corpusReadManifest：制表符分隔 pages.txt，`#` 开头为注释行，空 section
  *   字段解析为空串。
  * - corpusTokens：preg_split('/\s+/', trim($s))，过滤空串。
@@ -36,7 +38,7 @@ function corpusStripFormatting(string $text): string {
     return $text;
 }
 
-function corpusNormalizeText(string $text): string {
+function corpusNormalizeText(string $text, bool $dropHeaders = true): string {
     $text = corpusStripFormatting($text);
     // Ruling 22（#255 Task 8）：邮箱混淆是渲染器的刻意变换
     // （src/format_html.php：user@host → user<u> AT </u>host，mailto href 同），
@@ -58,7 +60,7 @@ function corpusNormalizeText(string $text): string {
             $lastKey = $i;
         }
     }
-    if ($firstKey !== null && $lastKey > $firstKey
+    if ($dropHeaders && $firstKey !== null && $lastKey > $firstKey
         && $lines[$firstKey] === $lines[$lastKey]
         && preg_match($headerRe, $lines[$firstKey])) {
         // 该文本全篇恰好出现两次、且首次出现在开头（array_search 首键核对）

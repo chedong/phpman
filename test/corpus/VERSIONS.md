@@ -3,7 +3,8 @@
 - man: man 2.12.0
 - groff: GNU groff version 1.23.0
 - perl: This is perl 5, version 38, subversion 2 (v5.38.2) built for x86_64-linux-gnu-thread-multi
-- pod2text: (unavailable)
+- pod2text: 4.14
+- php: 8.3.36
 
 ## Pages
 

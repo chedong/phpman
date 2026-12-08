@@ -8,9 +8,14 @@
  *
  * capture (Task 3) runs the real documentation tools (man / perldoc pipeline)
  * on the current host and freezes their output byte-for-byte:
- *   DIR/raw/<id>.txt  — raw stdout of the tool (shell_exec, never exec(),
- *                       whose line splitting loses the exact byte stream)
- *   DIR/VERSIONS.md   — tool versions + per-page byte count and sha256
+ *   DIR/raw/<id>.txt  — raw stdout of the tool (the exact byte stream, never
+ *                       exec()'s per-line split)
+ *   DIR/VERSIONS.md   — tool versions (incl. the rendering PHP) + per-page
+ *                       byte count and sha256
+ *
+ * capture is all-or-nothing (#290): every command's exit status and first
+ * output line are checked before anything is written, so a failed run leaves
+ * no half-populated corpus behind.
  *
  * render (Task 4) replays that frozen raw through the real renderers and
  * writes the regression baseline:
@@ -83,9 +88,8 @@ function corpusBuildCommand(array $entry): string {
 /**
  * VERSIONS.md body: one "- tool: version" line per tool.
  *
- * Tolerates missing tools: a false/null/empty value (command not found,
- * e.g. `pod2text --version` does not exist on every host) becomes
- * "(unavailable)" instead of an empty line.
+ * Tolerates missing tools: a false/null/empty value (command not found)
+ * becomes "(unavailable)" instead of an empty line.
  *
  * @param array<string, string|false|null> $versions tool => raw version output
  */
@@ -140,9 +144,86 @@ function corpusFirstLine($output): string {
 }
 
 /**
+ * Tool => version command, in the order VERSIONS.md lists them.
+ *
+ * `pod2text` has no --version on any host (it prints "Unknown option:
+ * version" and exits 1, #290), so ask the module that does the formatting:
+ * Pod::Text. The rendering PHP version is not a shell command and is added
+ * by corpusCaptureMain() from PHP_VERSION.
+ *
+ * @return array<string, string>
+ */
+function corpusVersionCommands(): array {
+    return [
+        'man' => 'man --version',
+        'groff' => 'groff --version',
+        'perl' => 'perl -v',
+        'pod2text' => "perl -MPod::Text -e 'print \$Pod::Text::VERSION'",
+    ];
+}
+
+/**
+ * Run one capture command, preserving stdout byte-for-byte AND the exit
+ * status. shell_exec() cannot expose the status; exec() alone would split the
+ * output into lines and rewrite the bytes we are trying to freeze. Redirect
+ * stdout to a temp file instead: the child writes the exact stream, exec()
+ * reports the status, and stderr is discarded exactly as before.
+ *
+ * @return array{bytes: string|null, rc: int} bytes null = could not read it
+ */
+function corpusRunCaptureCommand(string $cmd): array {
+    $tmp = tempnam(sys_get_temp_dir(), 'phpman-corpus-capture-');
+    if ($tmp === false) {
+        return ['bytes' => null, 'rc' => -1];
+    }
+    $out = [];
+    $rc = 0;
+    exec($cmd . ' > ' . escapeshellarg($tmp) . ' 2>/dev/null', $out, $rc);
+    $bytes = file_get_contents($tmp);
+    unlink($tmp);
+    return ['bytes' => $bytes === false ? null : $bytes, 'rc' => $rc];
+}
+
+/**
+ * Why a capture command's result is unusable, or '' when it is fine.
+ *
+ * A non-zero exit status is the primary signal. Some hosts print the error
+ * on stdout instead — BSD `man` with groff's -Tutf8 flag emits
+ * "man: illegal option -- T" — so the first non-empty output line is also
+ * checked for tool-error wording. Only the first line is inspected: a real
+ * man page that documents an "illegal option" further down must not trip the
+ * gate.
+ */
+function corpusCaptureFailure(?string $bytes, int $rc): string {
+    if ($rc !== 0) {
+        return "command exited with status {$rc}";
+    }
+    if ($bytes === null) {
+        return 'command produced no output';
+    }
+    if ($bytes === '') {
+        return 'empty output';
+    }
+    foreach (explode("\n", $bytes) as $line) {
+        $line = trim($line);
+        if ($line === '') {
+            continue;
+        }
+        if (preg_match('/(?:^|[\s:])(?:illegal|unknown|invalid|unrecognized) option\b/i', $line) === 1
+            || preg_match('/^usage:/i', $line) === 1) {
+            return 'tool error on stdout: ' . $line;
+        }
+        break; // only the first non-empty line can be a tool error banner
+    }
+    return '';
+}
+
+/**
  * capture: run every manifest entry, freeze raw bytes, record versions.
- * Exits 1 on the first page whose output is empty — a frozen corpus with a
- * zero-byte page is worse than no corpus: it would look like real evidence.
+ * Exits 1 on the first page whose command fails or produces no usable output.
+ * Nothing is written until every page has succeeded (#290) — a half-written
+ * corpus with a zero-byte or stderr-as-stdout page is worse than no corpus:
+ * it would look like real evidence.
  *
  * @param string[] $argv
  */
@@ -167,48 +248,58 @@ function corpusCaptureMain(array $argv): int {
     }
 
     $rawDir = $outDir . '/raw';
-    if (!is_dir($rawDir) && !mkdir($rawDir, 0777, true)) {
-        fwrite(STDERR, "corpus: cannot create {$rawDir}\n");
-        return 1;
-    }
 
-    // shell_exec keeps the exact byte stream; exec() splits into lines and
-    // would silently rewrite what we are trying to freeze.
+    // Run every page first. Hold the bytes in memory and write only after the
+    // whole manifest has succeeded, so a failure cannot leave a partial raw/.
     $pages = [];
     foreach ($entries as $entry) {
         $cmd = corpusBuildCommand($entry);
         echo "capture {$entry['id']}: {$cmd}\n";
-        $bytes = shell_exec($cmd);
-        if ($bytes === null || $bytes === '') {
-            echo "FAIL {$entry['id']}: empty output\n";
+        $result = corpusRunCaptureCommand($cmd);
+        $why = corpusCaptureFailure($result['bytes'], $result['rc']);
+        if ($why !== '') {
+            echo "FAIL {$entry['id']}: {$why}\n";
+            echo "capture aborted: nothing written (all pages must succeed)\n";
             return 1;
         }
-        file_put_contents($rawDir . '/' . $entry['id'] . '.txt', $bytes);
+        $bytes = (string)$result['bytes'];
         $pages[] = [
             'id' => $entry['id'],
+            'content' => $bytes,
             'bytes' => strlen($bytes),
             'sha256' => hash('sha256', $bytes),
         ];
     }
 
-    // Tool versions: pod2text --version does not exist on all hosts — a
-    // missing tool is recorded as (unavailable), never a capture failure.
+    if (!is_dir($rawDir) && !mkdir($rawDir, 0777, true)) {
+        fwrite(STDERR, "corpus: cannot create {$rawDir}\n");
+        return 1;
+    }
+    foreach ($pages as $p) {
+        if (file_put_contents($rawDir . '/' . $p['id'] . '.txt', $p['content']) === false) {
+            fwrite(STDERR, "corpus: cannot write {$rawDir}/{$p['id']}.txt\n");
+            return 1;
+        }
+    }
+
+    // Tool versions: a missing tool is recorded as (unavailable), never a
+    // capture failure. The rendering PHP version is the CLI that runs this
+    // command (and render); the docs pin the goldens to production's 8.3.
     $versions = [];
-    foreach ([
-        'man' => 'man --version',
-        'groff' => 'groff --version',
-        'perl' => 'perl -v',
-        'pod2text' => 'pod2text --version',
-    ] as $tool => $versionCmd) {
+    foreach (corpusVersionCommands() as $tool => $versionCmd) {
         $versions[$tool] = corpusFirstLine(shell_exec($versionCmd . ' 2>/dev/null'));
     }
+    $versions['php'] = PHP_VERSION;
 
     $md = corpusVersionsText($versions)
         . "\n## Pages\n\n| id | bytes | sha256 |\n|---|---|---|\n";
     foreach ($pages as $p) {
         $md .= "| {$p['id']} | {$p['bytes']} | {$p['sha256']} |\n";
     }
-    file_put_contents($outDir . '/VERSIONS.md', $md);
+    if (file_put_contents($outDir . '/VERSIONS.md', $md) === false) {
+        fwrite(STDERR, "corpus: cannot write {$outDir}/VERSIONS.md\n");
+        return 1;
+    }
     echo "wrote {$outDir}/VERSIONS.md (" . count($pages) . " pages)\n";
     return 0;
 }
@@ -227,9 +318,10 @@ function corpusCaptureMain(array $argv): int {
  * nor on local TLDR fetches (PHPMAN_TLDR_DISABLE), and the pinned
  * PHPMAN_BASE_URL keeps every link identical no matter where render runs.
  *
- * Line splitting mirrors exec(): preg_split('/\n/') then drop the trailing
- * empty element (raw files end with a newline; exec() would not yield an
- * empty last line for it). Internal empty lines are kept, as exec() keeps.
+ * Line splitting mirrors exec(): preg_split('/\n/'), drop the trailing empty
+ * element (raw files end with a newline), then rtrim every line — exec() does
+ * not keep trailing whitespace on a line, so neither may the frozen input
+ * (#291). Internal empty lines are kept, as exec() keeps.
  *
  * The renderers take $lines BY REFERENCE and mutate it (cleanTerminalOutput),
  * so every format call gets its own fresh copy of the line array.
@@ -295,10 +387,12 @@ function corpusRenderMain(array $argv): int {
             return 1;
         }
         // exec() does not yield an empty last line for the trailing newline
-        // the tool output ends with — drop exactly that element.
+        // the tool output ends with — drop exactly that element. It also
+        // strips trailing whitespace from every line; mirror that too (#291).
         if ($lines !== [] && end($lines) === '') {
             array_pop($lines);
         }
+        $lines = array_map(static fn(string $line): string => rtrim($line), $lines);
 
         // One fresh copy per format: the renderers rewrite the buffer in place.
         $linesMd = $lines;

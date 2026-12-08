@@ -32,6 +32,7 @@ echo "\n--- corpusNormalizeText() ---\n";
 // man 页眉页脚：首末两行是页眉页脚时丢弃
 $manPage = "LS(1)   User Commands   LS(1)\n\nNAME\n    ls - list\n\nLS(1)   User Commands   LS(1)\n";
 assert_equals("NAME\nls - list", corpusNormalizeText($manPage), "页眉页脚被丢弃");
+assert_contains("LS(1)", corpusNormalizeText($manPage, false), '$dropHeaders=false 保留页眉页脚（反向 token 检查）');
 
 // perldoc 没有页眉：末行正文不能被当成页脚删掉
 $pod = "NAME\n    DBI - database interface\n\nDESCRIPTION\n    DBI is a database access module.\n";
@@ -61,6 +62,11 @@ $missing = corpusMissingTokens(['ls', '-l', 'ls'], ['ls', 'other']);
 assert_equals(['-l', 'ls'], $missing, "缺失词按次数报告");
 assert_equals([], corpusMissingTokens(['ls'], ['ls', 'extra']), "rendered 足量时无缺失");
 assert_equals(['x'], corpusMissingTokens(['x', 'x'], ['x']), "raw 计数超出 rendered 报告差额");
+// #287：check.php 用同一个函数反向调用，抓 HTML 多出来的词
+assert_equals(['invented'], corpusMissingTokens(['a', 'invented'], ['a']),
+    "反向检查报告 HTML 多出的词");
+assert_equals([], corpusMissingTokens(['a', 'b'], ['a', 'b']),
+    "双向计数相等时两侧都无缺失");
 
 echo "\n--- corpusTextFromHtml() ---\n";
 assert_equals("a b", corpusTextFromHtml("<p>a</p><p>b</p>"), "块级标签替换为空格并折叠空白");
