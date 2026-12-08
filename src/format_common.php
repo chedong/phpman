@@ -108,9 +108,10 @@ function sgrToTags (string $line, ?array $emitters = null): string {
             $out .= $part;
         }
     }
-    if ($pending) {
-        $flush($bold, $under);
-    }
+    // Do NOT flush a state change left pending here: a line ending in a plain
+    // SGR code (e.g. "x ESC[1m") would open an emphasis that the next line
+    // immediately closes, emitting an empty pair ("x<b></b>" / "x****").
+    // Tags never span lines, so state set after the last text is dropped.
     // Close whatever is still open at end of line.
     $flush(false, false);
     return $out;

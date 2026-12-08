@@ -216,6 +216,50 @@ function normalizeParameter ($parameter): string {
     return trim((string)$parameter);
 }
 
+/**
+ * Classify a search query. Returns ['query' => ..., 'error' => ...]; error is
+ * '' for a valid query and the query is '' when it is invalid or missing.
+ *
+ * A search query is not a page name: values like "2>&1", "R&D" and "and/or"
+ * are legitimate apropos text. getSearchPage() passes the query through
+ * escapeshellarg() to apropos and binds it to FTS5, so shell metacharacters
+ * are inert there. The two things that must not reach a binary are a leading
+ * '-' (apropos would parse it as an option) and control characters. '/' is
+ * kept: "and/or" is a real query and apropos receives it as one escaped argv
+ * element. Invalid UTF-8 is rejected as before (#268) because the /u regexes
+ * downstream would return null.
+ *
+ * normalizeSearchQuery() is the web route's view (invalid → ''); the MCP route
+ * reads 'error' so it can distinguish "invalid" from "missing" (#297).
+ *
+ * @return array{query: string, error: string}
+ */
+function parseSearchQuery (string $query): array {
+    $query = trim($query);
+    if ($query === '') {
+        return ['query' => '', 'error' => ''];
+    }
+    if (!mb_check_encoding($query, 'UTF-8')) {
+        return ['query' => '', 'error' => 'invalid UTF-8'];
+    }
+    if (preg_match('/[\x00-\x1F\x7F]/', $query)) {
+        return ['query' => '', 'error' => 'control characters are not allowed'];
+    }
+    if ($query[0] === '-') {
+        return ['query' => '', 'error' => "must not start with '-'"];
+    }
+    return ['query' => $query, 'error' => ''];
+}
+
+/**
+ * Search-query normalizer for the web route: same rule as the MCP cli_search
+ * path, but invalid queries become '' (an empty search) instead of an error.
+ */
+function normalizeSearchQuery (string $query): string {
+    $parsed = parseSearchQuery($query);
+    return $parsed['error'] === '' ? $parsed['query'] : '';
+}
+
 function normalizeSection ($section): string {
     $section = trim((string)$section);
     if (preg_match("/^[A-Za-z0-9_]+$/", $section) !== 1) {
