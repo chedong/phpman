@@ -6,6 +6,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.12.31] — 2026-12-08
+
 ### Fixed
 - **渲染器：行尾的 SGR 状态变化不再产生空的强调标记（#292）。** `sgrToTags()` 循环后有一段 `if ($pending) $flush(...)`，一行以 `ESC[1m` 结尾时会输出 `x<b></b>` / Markdown `x****`；正确的输出是 `x`（终态闭合本来就由最后的 `$flush(false,false)` 负责）。groff 的输出不受影响——语料里以 SGR 结尾的 2,504 行全部以 `ESC[0m` 结束，黄金文件不变，`RENDERER_VERSION` 无需 bump。**同 issue 的第二部分（以空格结尾的粗体 `**tar -A **` 在 CommonMark 下不构成强调）只登记不修**：那是 Markdown 语义问题，修它会改变三个 man 黄金文件，需要单独决定（见 #292）。
 - **MCP `cli_search` 只拒前导 `-` 与控制字符，不再把合法查询当成缺失参数（#297）。** `normalizeParameter()` 是为页面名设计的，`2>&1`、`R&D` 这类查询会被元字符守卫清成空串，入口随即报「Missing required parameter: query」。新增共享的 `parseSearchQuery()`（分类错误）/ `normalizeSearchQuery()`（web 视图：非法 → 空搜索），规则只有三条：拒前导 `-`（#299 的选项注入面）、拒控制字符、拒非法 UTF-8（#268）；`/ & | ; < > $ !` 等保留——它们经 `escapeshellarg()` 成单个 argv 元素进 apropos，经绑定参数进 FTS5。web 路由只在 `mode=search` 时换用（`phpMan.php:226`），其余模式不变；MCP 侧区分「缺失」（未提供/空白）与「非法」（`Invalid query: …`）。
