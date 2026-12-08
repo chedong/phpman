@@ -184,7 +184,7 @@ P3  #255 golden corpus    #257 PHPStan + property/fuzz
 在 `phpMan.php` 内容生成完成处（`phpManLogMachineRender()` 调用点）扩展：
 
 - `PHPMAN_HTML_LOG_MS`（默认 500）：HTML 渲染 ≥ 阈值必记；
-- `PHPMAN_HTML_SAMPLE`（默认 `0.01`）：未达阈值时按 URL 的稳定哈希采样 1%；
+- `PHPMAN_HTML_SAMPLE`（默认 `0.01`）：未达阈值时按请求独立采样 1%（#296 起不再按页面固定）；
 - `PHPMAN_MF_LOG_BYTES`（已有，默认 64KB）：HTML 同样适用（大 body 即使很快也记）。
 
 mf 行增加 `fmt=html` 与 `sampled=1`。量级估算：28k HTML/天 × 1% ≈ 280 行/天，可接受。

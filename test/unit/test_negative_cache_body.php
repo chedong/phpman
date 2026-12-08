@@ -137,6 +137,24 @@ assert_equals(true, $isFallback, "…still flagged as a fallback, so the caller 
 assert_equals(1, $calls['fallback'],
     "…and does NOT re-run the scan — an empty body is the answer, not a missing value");
 
+// #293: an empty fallback body is NOT itself indeterminate. When the primary
+// `pydoc3 <name>` lookup completed, "nothing matched" is definitive and the row
+// keeps the ordinary 24h TTL. The old phpMan.php caller set
+// `$indeterminate = ($body === '')`, which made every hint-less miss re-run the
+// lookup every ten minutes — the index lag it cited says nothing about whether
+// the module exists. The caller now passes the primary lookup's outcome; this
+// pins what that outcome means at the cache layer.
+$calls = ['page' => 0, 'fallback' => 0];
+$isFallback = null;
+$indeterminate = false;
+$definitive = cacheOrSearchFallback('pydoc', 'definitive_empty', '', 'markdown',
+    $pageGen, $emptyFb, $isFallback, $indeterminate);
+assert_equals('', $definitive, "a definitive miss with no hint still returns an empty body");
+$defTtl = pageCacheDb('pydoc')->querySingle(
+    "SELECT ttl FROM cache WHERE mode='pydoc' AND name='definitive_empty' AND section='' AND format='markdown'", true);
+assert_equals(PHPMAN_CACHE_TTL_NOT_FOUND, (int)$defTtl['ttl'],
+    "…and keeps the ordinary 24h TTL when the primary lookup was not cut off (#293)");
+
 // A fallback that returns null means "could not determine" — its subprocess timed
 // out. #248: that used to write nothing at all, so every repeat paid the full 20s
 // scan again (production: the same name asked 2s to 42s later, `IPv…` ten times

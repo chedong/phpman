@@ -92,17 +92,19 @@ function phpManMachineRenderLine(
 }
 
 /**
- * Deterministic sampling for the HTML telemetry (#256).
+ * Deterministic hash-based sampling for the telemetry (#256 / #296).
  *
- * A fast HTML render is logged only when it samples, and the sample must be a
- * slice of *traffic* — otherwise the log holds only the slow tail and a p95
- * computed over it is a percentile of the bad requests, not of the site.
+ * A fast render is logged only when it samples, and the sample must be a slice
+ * of *traffic* — otherwise the log holds only the slow tail and a p95 computed
+ * over it is a percentile of the bad requests, not of the site.
  *
- * Keyed on the page identity rather than the clock or mt_rand(): the same page
- * always lands on the same side, so a page that samples once keeps sampling.
- * That makes two runs comparable and keeps a single popular page from swinging
- * in and out of the sample. md5 is not a security choice — it is stable and
- * evenly distributed, which is all this needs.
+ * The function is a pure hash: the same $key always lands on the same side.
+ * Callers that need independent per-request trials must therefore include
+ * per-request entropy in $key — phpManLogMachineRender() does (see #296).
+ * Keying on the page identity alone made the sample a property of the page
+ * instead: a page outside the 1% was never measured, so a page that was always
+ * slow never appeared in the percentiles at all. md5 is not a security choice
+ * — it is stable and evenly distributed, which is all this needs.
  */
 function phpManSampleHit(string $key, float $rate): bool {
     if ($rate <= 0) return false;
@@ -155,8 +157,19 @@ function phpManLogMachineRender(
     $rate = $isMachine
         ? (defined('PHPMAN_MF_SAMPLE') ? (float) PHPMAN_MF_SAMPLE : 0.01)
         : (defined('PHPMAN_HTML_SAMPLE') ? (float) PHPMAN_HTML_SAMPLE : 0.01);
-    $sampled = $rate > 0
-        && phpManSampleHit($mode . '/' . $parameter . '/' . $section . '/' . $format, $rate);
+    $pageIdentity = $mode . '/' . $parameter . '/' . $section . '/' . $format;
+    // #296: per-request, not per-page. Keying the hash on the page identity
+    // made the 1% sample a property of the page — every request to a page
+    // was sampled or none were. A page that is always slow but happened to
+    // fall outside the sample therefore never contributed a percentile.
+    // Adding request-local entropy makes each render an independent
+    // Bernoulli trial, which is the assumption the percentile arithmetic
+    // makes. rate 0 / 1 short-circuit before the hash, so "never" and
+    // "always" stay exact.
+    $requestKey = $pageIdentity . '/'
+        . sprintf('%.6F', microtime(true)) . '/'
+        . getmypid() . '/' . mt_rand();
+    $sampled = $rate > 0 && phpManSampleHit($requestKey, $rate);
 
     $line = $sampled
         ? phpManMachineRenderLine($mode, $parameter, $section, $format, $content, $startedAt, 0, 0, null, true)

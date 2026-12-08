@@ -138,16 +138,15 @@ assert_contains('mf mode=man name=perldiag', file_get_contents($log), "…it wen
 ini_set('error_log', $prev === false ? '' : $prev);
 @unlink($errLog);
 
-echo "\n--- #284: deterministic traffic sampling ---\n";
+echo "\n--- #284/#296: traffic sampling ---\n";
 
-// The sample must be stable for a page (two runs comparable) and empty at 0 /
-// total at 1.
+// The helper is a pure hash: stable for a key, empty at 0 / total at 1.
 assert_equals(false, phpManSampleHit('man/ls/1/markdown', 0.0), "rate 0 never samples");
 assert_equals(true,  phpManSampleHit('man/ls/1/markdown', 1.0), "rate 1 always samples");
 assert_equals(
     phpManSampleHit('man/ls/1/markdown', 0.01),
     phpManSampleHit('man/ls/1/markdown', 0.01),
-    "the same page lands on the same side every time"
+    "the hash itself is deterministic for a given key"
 );
 $hits = 0;
 for ($i = 0; $i < 20000; $i++) {
@@ -175,6 +174,32 @@ $sampled = (string) @file_get_contents($probeLog);
 assert_contains('name=fastpage', $sampled, "a sampled fast render is written despite the 500ms threshold");
 assert_contains('sampled=1', $sampled, "…and is marked so metrics can tell it from the tail");
 @unlink($probeLog);
+
+// #296: the sample must be a property of the request, not of the page. The key
+// used to be the page identity alone, so a page was in the sample on every
+// request or on none — a consistently slow page outside the sample never
+// reached p95. 2000 renders of ONE page at rate 0.5 must produce a mixture;
+// the old key produced either 0 or 2000 sampled lines.
+$probeLog2 = sys_get_temp_dir() . '/phpman_perrequest_' . getmypid() . '.log';
+@unlink($probeLog2);
+$probe2 = 'define("PHPMAN_TEST_MODE", true);'
+        . 'define("PHPMAN_MF_LOG_MS", 500);'
+        . 'define("PHPMAN_MF_SAMPLE", 0.5);'
+        . 'define("PHPMAN_MF_LOG_FILE", ' . var_export($probeLog2, true) . ');'
+        . 'require ' . var_export(__DIR__ . '/../../phpMan.php', true) . ';'
+        . '$_SERVER["REQUEST_TIME_FLOAT"] = microtime(true);'
+        . 'for ($i = 0; $i < 2000; $i++) {'
+        . '  phpManLogMachineRender("man", "samepage", "1", "markdown", "body");'
+        . '}';
+$out = [];
+$exit = 0;
+exec('php -r ' . escapeshellarg($probe2) . ' 2>&1', $out, $exit);
+$perRequest = (string) @file_get_contents($probeLog2);
+$sampledLines = substr_count($perRequest, 'sampled=1');
+assert_equals(true, $sampledLines > 600 && $sampledLines < 1400,
+    "2000 requests to the SAME page at rate 0.5 sample ~1000 times (got {$sampledLines}) — "
+    . "a per-page key would give 0 or 2000 (#296)");
+@unlink($probeLog2);
 
 @unlink($log);
 
