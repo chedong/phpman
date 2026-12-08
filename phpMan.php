@@ -219,7 +219,11 @@ if ( $mode === ".well-known" ) {
 
 // set default mode
 $mode = normalizeMode($mode);
-$parameter = normalizeParameter($parameter);
+// mode=search is not a page name: "R&D", "2>&1" and "and/or" are legitimate
+// queries, and getSearchPage() escapes them at the apropos boundary. Applying
+// normalizeParameter() here used to erase them, diverging from the MCP
+// cli_search path. Both routes now share the same query rule (#297).
+$parameter = ($mode === "search") ? normalizeSearchQuery($parameter) : normalizeParameter($parameter);
 $section = normalizeSection($section);
 Profiler::mark('parse');
 

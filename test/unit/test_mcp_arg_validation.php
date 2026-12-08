@@ -75,6 +75,62 @@ assert_throws(
 );
 assert_equals("", normalizeMcpArg("-k id", "query"), "query '-k …' → '' via normalizeParameter (#299)");
 
+echo "\n--- parseSearchQuery() / normalizeSearchQuery(): query-specific rules (#297) ---\n";
+// A query is not a page name. normalizeParameter() was built for page names and
+// clears '&', '|', ';', '<', '>', '$', '!' and backticks; that made "2>&1" and
+// "R&D" arrive at executeCliSearch() as '' and be reported as missing.
+assert_equals("2>&1", normalizeSearchQuery("2>&1"), "query keeps '&' and '>'");
+assert_equals("R&D", normalizeSearchQuery("R&D"), "query keeps '&'");
+assert_equals("a|b;c", normalizeSearchQuery("a|b;c"), "query keeps '|' and ';' (inert behind escapeshellarg)");
+assert_equals("cp -r", normalizeSearchQuery("cp -r"), "query keeps internal dash/space");
+assert_equals("and/or", normalizeSearchQuery("and/or"), "query keeps '/' instead of silently splitting to 'and or'");
+assert_equals("recursive delete", normalizeSearchQuery("  recursive delete  "), "query is trimmed");
+assert_equals("", normalizeSearchQuery("-k id"), "leading '-' rejected → ''");
+assert_equals("", normalizeSearchQuery("-"), "bare '-' rejected → ''");
+assert_equals("", normalizeSearchQuery("a\x01b"), "control character rejected → ''");
+assert_equals("", normalizeSearchQuery("\xFF"), "invalid UTF-8 rejected → '' (#268)");
+assert_equals("", normalizeSearchQuery("   "), "blank query → ''");
+assert_equals("", parseSearchQuery("\xFF")["query"], "parseSearchQuery reports invalid UTF-8 with an empty query");
+assert_equals("invalid UTF-8", parseSearchQuery("\xFF")["error"], "parseSearchQuery names the UTF-8 error");
+assert_equals("control characters are not allowed", parseSearchQuery("a\x01b")["error"], "parseSearchQuery names the control-char error");
+assert_equals("must not start with '-'", parseSearchQuery("-k id")["error"], "parseSearchQuery names the dash error");
+assert_equals("", parseSearchQuery("R&D")["error"], "parseSearchQuery leaves a valid query alone");
+assert_equals("R&D", parseSearchQuery("R&D")["query"], "parseSearchQuery returns the query unchanged");
+
+echo "\n--- validateMcpSearchQuery(): invalid vs missing are distinct (#297) ---\n";
+function mcpQueryError (callable $fn): string {
+    try { $fn(); } catch (Throwable $e) { return $e->getMessage(); }
+    return "";
+}
+assert_equals("2>&1", validateMcpSearchQuery(["query" => "2>&1"]), "2>&1 accepted (not reported missing)");
+assert_equals("R&D", validateMcpSearchQuery(["query" => "R&D"]), "R&D accepted (not reported missing)");
+assert_equals("and/or", validateMcpSearchQuery(["query" => "and/or"]), "and/or accepted verbatim");
+assert_equals(
+    "Missing required parameter: query",
+    mcpQueryError(fn(): string => validateMcpSearchQuery([])),
+    "absent query → 'Missing required parameter'"
+);
+assert_equals(
+    "Missing required parameter: query",
+    mcpQueryError(fn(): string => validateMcpSearchQuery(["query" => "   "])),
+    "blank query → 'Missing required parameter'"
+);
+assert_equals(
+    "Invalid query: must not start with '-'",
+    mcpQueryError(fn(): string => validateMcpSearchQuery(["query" => "-k id"])),
+    "option-shaped query → 'Invalid query', NOT 'Missing'"
+);
+assert_equals(
+    "Invalid query: control characters are not allowed",
+    mcpQueryError(fn(): string => validateMcpSearchQuery(["query" => "a\x01b"])),
+    "control character → 'Invalid query'"
+);
+assert_throws(
+    fn(): string => validateMcpSearchQuery(["query" => "-k id"]),
+    McpInvalidParams::class,
+    "invalid query raises McpInvalidParams"
+);
+
 echo "\n--- regression: MCP entry points reject hostile args (no exec path reached) ---\n";
 // executeCliHelp with an option-shaped command must throw before any binary runs.
 assert_throws(

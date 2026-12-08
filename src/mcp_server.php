@@ -297,7 +297,7 @@ function executeMcpTool (string $name, array $args): string {
 /**
  * Normalize + validate an MCP tool string argument the same way the web route
  * does (phpMan.php normalizeParameter/normalizeSection), plus one extra rule
- * the command/query path needs: reject values that BEGIN with "-".
+ * the command path needs: reject values that BEGIN with "-".
  *
  * escapeshellarg() stops shell metacharacters but NOT option injection: a
  * quoted argv element still starts with "-" and man-db parses it as an option.
@@ -307,8 +307,9 @@ function executeMcpTool (string $name, array $args): string {
  * rendering → arbitrary command execution as the web user. normalizeSection()
  * already neutralizes option-shaped sections (it returns "" for anything
  * outside [A-Za-z0-9_]+), so the explicit rejection below only ever fires for
- * command/query — but no legitimate page name, module name, or search query
- * starts with "-", so rejecting outright loses nothing there either.
+ * command — search queries use validateMcpSearchQuery(), which permits shell
+ * metacharacters (they are inert behind escapeshellarg()) and rejects only a
+ * leading '-' and control characters.
  */
 function normalizeMcpArg (string $value, string $kind, bool $isSection = false): string {
     if ($kind === "section") {
@@ -369,13 +370,28 @@ function executeCliHelp (array $args): string {
     return formatMcpEnvelope(buildJsonData($empty, $command, $section, "man"));
 }
 
-function executeCliSearch (array $args): string {
-    $query = normalizeMcpArg(trim((string)($args["query"] ?? "")), "query");
-    $section = normalizeMcpArg(trim((string)($args["section"] ?? "")), "section", true);
-
-    if ($query === "") {
+/**
+ * Validate the cli_search query. A query is not a page name: "2>&1", "R&D" and
+ * "and/or" are legitimate apropos text and are already inert behind
+ * escapeshellarg(). Only a leading '-' (option injection) and control
+ * characters are refused. "Missing" and "invalid" are separate errors: a
+ * caller that sent a query should not be told it is absent and retry (#297).
+ */
+function validateMcpSearchQuery (array $args): string {
+    $raw = trim((string)($args["query"] ?? ""));
+    if ($raw === "") {
         throw new McpInvalidParams("Missing required parameter: query");
     }
+    $parsed = parseSearchQuery($raw);
+    if ($parsed["error"] !== "") {
+        throw new McpInvalidParams("Invalid query: " . $parsed["error"]);
+    }
+    return $parsed["query"];
+}
+
+function executeCliSearch (array $args): string {
+    $query = validateMcpSearchQuery($args);
+    $section = normalizeMcpArg(trim((string)($args["section"] ?? "")), "section", true);
 
     // getSearchPage returns plain JSON for "mcp" format — wrap ONCE here
     $jsonStr = getSearchPage($query, $section, "mcp");
