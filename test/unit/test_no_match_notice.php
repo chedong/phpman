@@ -12,6 +12,8 @@ declare(strict_types=1);
 require_once __DIR__ . '/../test_helper.php';
 require_once __DIR__ . '/../../src/util.php';
 require_once __DIR__ . '/../../src/source_man.php';   // manNoMatchNotice (#253)
+require_once __DIR__ . '/../../src/source_perldoc.php'; // perldocNoMatchNotice (#300)
+require_once __DIR__ . '/../../src/source_info.php';    // infoNoMatchNotice (#300)
 
 echo "=== Unit: noMatchNotice() ===\n\n";
 
@@ -57,5 +59,23 @@ assert_contains('"zzz_phpman_verify"', $manNoSection,
 $manJson = json_decode(manNoMatchNotice('x', '', 'json'), true);
 assert_equals('man', $manJson['mode'] ?? null, "json envelope carries mode=man");
 assert_equals([], $manJson['results'] ?? null, "…and an empty results array");
+
+// perldoc/info had no notice at all until #300: their 404 bodies were empty, so
+// the telemetry recorded `bytes=0` for every miss (11,898 perldoc lines in 13
+// days) even though the HTML page sent ~5KB.
+echo "\n--- perldoc / info wrappers (#300) ---\n";
+$pdMd = perldocNoMatchNotice('Definitely::Not::A::Module', 'markdown');
+assert_contains('No Perl documentation matches', $pdMd, "the perldoc notice says what was searched");
+assert_equals(true, strpos($pdMd, '> ') === 0, "…and renders as a blockquote");
+assert_not_equals('', trim(perldocNoMatchNotice('x', 'markdown')), "…a non-empty body");
+$pdJson = json_decode(perldocNoMatchNotice('x', 'json'), true);
+assert_equals('perldoc', $pdJson['mode'] ?? null, "json envelope carries mode=perldoc");
+assert_equals([], $pdJson['results'] ?? null, "…and an empty results array");
+
+$infoMd = infoNoMatchNotice('no-such-node-xyz', 'markdown');
+assert_contains('No GNU info node matches', $infoMd, "the info notice names the node kind");
+$infoJson = json_decode(infoNoMatchNotice('x', 'json'), true);
+assert_equals('info', $infoJson['mode'] ?? null, "json envelope carries mode=info");
+assert_equals([], $infoJson['results'] ?? null, "…and an empty results array");
 
 exit(test_summary());

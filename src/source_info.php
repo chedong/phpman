@@ -172,4 +172,17 @@ function getInfoIndex (string $format = "html"): string {
     return $output;
 }
 
+/**
+ * What to show when an info lookup found nothing (#300, the info half).
+ *
+ * Same reasoning as pydocNoMatchNotice(): an empty body reads as "broken"
+ * rather than "not found", and the telemetry recorded it as `bytes=0`.
+ */
+function infoNoMatchNotice (string $parameter, string $format): string {
+    $reason = 'No GNU info node matches "' . $parameter . '". info was asked for a node '
+            . 'in the installed Texinfo manuals; a topic no installed manual documents '
+            . 'cannot be found this way.';
+    return noMatchNotice("info", $parameter, $format, $reason);
+}
+
 //convert man perldoc output to html

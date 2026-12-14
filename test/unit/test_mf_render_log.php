@@ -51,6 +51,20 @@ assert_equals(null, phpManMachineRenderLine('man', 'ls', '1', 'markdown', 'body'
 assert_equals(null, phpManMachineRenderLine('man', 'ls', '1', 'markdown', 'body', $T, -1, now: $T + 9.0),
     "a negative threshold is treated as disabled, not as always-on");
 
+// #300: a negative-cache hit renders the not-found page. Its bytes are real
+// (the notice), but they are not a measurement of how much documentation the
+// name has — the line must say so.
+echo "\n--- negative marker (#300) ---\n";
+$neg = phpManMachineRenderLine('perldoc', 'IO::Handle::clearerr', '', 'html',
+    '<p>No Perl documentation matches …</p>', $T, 500, now: $T + 0.600, negative: true);
+assert_contains('negative=1', (string) $neg, "a negative-cache hit is marked negative=1");
+$pos = phpManMachineRenderLine('perldoc', 'strict', '', 'html', 'real body', $T, 500, now: $T + 0.600);
+assert_equals(false, strpos((string) $pos, 'negative=1') !== false,
+    "a normal render carries no negative marker");
+$negSampled = phpManMachineRenderLine('perldoc', 'x', '', 'html', 'body', $T, 0, 0, null, true, true);
+assert_contains('negative=1', (string) $negSampled, "sampled lines carry it too");
+assert_contains('sampled=1', (string) $negSampled, "…and keep the trailing sampled=1");
+
 echo "\n--- the size trigger (#249) ---\n";
 
 // 这一族才是 #249 要看的：500 丢正文的那批请求是**大**，不是**慢**。

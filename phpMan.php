@@ -51,6 +51,7 @@ $mode = "";
 $parameter = "";
 $section = "";
 $isSearchFallback = false;
+$isNegative = false;
 $isListContent = false;
 
 $check['man'] = "";
@@ -437,6 +438,12 @@ switch ( $mode ) {
                 function() use ($parameter, $format) { return getPerldocPage($parameter, $format); });
             if (trim($content) == "") {
                 cacheNotFoundOnce('perldoc', $parameter, '', $format);
+                // #300: the empty content used to reach the telemetry as
+                // bytes=0, which reads like "the server sent nothing" — the
+                // page itself is fine (showForm() adds the not-found line).
+                // Put a notice in the body so the bytes describe what was sent.
+                $content = perldocNoMatchNotice($parameter, $format);
+                $isNegative = true;
             }
         }
         else {
@@ -456,6 +463,9 @@ switch ( $mode ) {
                 function() use ($parameter, $format) { return getInfoPage($parameter, $format); });
             if (trim($content) == "") {
                 cacheNotFoundOnce('info', $parameter, '', $format);
+                // #300: same as perldoc — give the body something to measure.
+                $content = infoNoMatchNotice($parameter, $format);
+                $isNegative = true;
             }
         }
         else {
@@ -650,7 +660,10 @@ Profiler::mark('content');
 // the body is echoed, so a 5xx with no line from here means the process died
 // mid-render rather than finishing and failing at delivery.
 // See phpManLogMachineRender().
-phpManLogMachineRender($mode, $parameter, $section, $format, $content);
+// #300: mark negative-cache hits. Their bytes are real content (the notice) but
+// not a measurement of how much documentation the name has; man/pydoc/ri set
+// $isSearchFallback, perldoc/info set $isNegative in their branches.
+phpManLogMachineRender($mode, $parameter, $section, $format, $content, $isNegative || $isSearchFallback);
 
 // Show Markdown or HTML output
 if ($format === "markdown") {
@@ -718,7 +731,9 @@ if ($format === "json" || $format === "mcp") {
 $lineThreshold = PHPMAN_TOC_THRESHOLD;
 // Determine if this page has real content (for robots meta)
 // Search results and build-index pages should be noindex
-$hasRealContent = (trim($content) !== "" && !$isSearchFallback && $mode !== "search");
+// #300: a notice makes the body non-empty, but the page is still a 404 — it
+// must not become indexable just because it now has text to send.
+$hasRealContent = (trim($content) !== "" && !$isSearchFallback && !$isNegative && $mode !== "search");
 
 // Count content lines and set body class for CSS-based show/hide
 $showNav = false;

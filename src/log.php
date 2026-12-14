@@ -63,7 +63,7 @@ function phpManLogSafeField(string $value, int $maxLen = 120): string {
 function phpManMachineRenderLine(
     string $mode, string $parameter, string $section, string $format,
     string $content, float $startedAt, int $thresholdMs, int $thresholdBytes = 0,
-    ?float $now = null, bool $sampled = false
+    ?float $now = null, bool $sampled = false, bool $negative = false
 ): ?string {
     $now = $now ?? microtime(true);
     $elapsedMs = (int) round(($now - $startedAt) * 1000);
@@ -88,6 +88,12 @@ function phpManMachineRenderLine(
         memory_get_peak_usage(true) / 1048576,
         $bytes
     );
+    // #300: a negative-cache hit renders the "not found" page. Its bytes are
+    // real (the notice is part of the body) but they are not a measurement of
+    // how much content this name has — mark it so a byte distribution can tell
+    // the two apart. Appended before `sampled` so existing parsers that look
+    // for a trailing `sampled=1` keep working.
+    if ($negative) $line .= ' negative=1';
     return $sampled ? $line . ' sampled=1' : $line;
 }
 
@@ -133,7 +139,8 @@ function phpManSampleHit(string $key, float $rate): bool {
  *     describe traffic.
  */
 function phpManLogMachineRender(
-    string $mode, string $parameter, string $section, string $format, string $content
+    string $mode, string $parameter, string $section, string $format, string $content,
+    bool $negative = false
 ): void {
     // #256: HTML is included now. It used to be machine formats only, which left
     // the format that produces almost all traffic (and almost all of the 31-Oct
@@ -172,8 +179,8 @@ function phpManLogMachineRender(
     $sampled = $rate > 0 && phpManSampleHit($requestKey, $rate);
 
     $line = $sampled
-        ? phpManMachineRenderLine($mode, $parameter, $section, $format, $content, $startedAt, 0, 0, null, true)
-        : phpManMachineRenderLine($mode, $parameter, $section, $format, $content, $startedAt, (int) $threshold, (int) $thresholdBytes);
+        ? phpManMachineRenderLine($mode, $parameter, $section, $format, $content, $startedAt, 0, 0, null, true, $negative)
+        : phpManMachineRenderLine($mode, $parameter, $section, $format, $content, $startedAt, (int) $threshold, (int) $thresholdBytes, null, false, $negative);
     if ($line !== null) phpManLogMachine($line);
 }
 

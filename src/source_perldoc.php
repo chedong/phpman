@@ -46,4 +46,20 @@ function getPerldocIndex (string $format = "html"): string {
     return getSearchPage("perl", "", $format);
 }
 
+/**
+ * What to show when perldoc found nothing (#300, the perldoc half).
+ *
+ * Same reasoning as pydocNoMatchNotice(): an empty body reads as "broken"
+ * rather than "not found", and an empty body is exactly what the telemetry
+ * recorded as `bytes=0` for every perldoc miss. perldoc searches the installed
+ * modules and their POD, so a sub or method name that no installed module
+ * documents cannot be found this way.
+ */
+function perldocNoMatchNotice (string $parameter, string $format): string {
+    $reason = 'No Perl documentation matches "' . $parameter . '". perldoc searched the '
+            . 'installed modules and their POD; a sub or method name that no installed '
+            . 'module documents cannot be found this way.';
+    return noMatchNotice("perldoc", $parameter, $format, $reason);
+}
+
 //get info page index page
