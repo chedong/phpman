@@ -444,6 +444,16 @@ switch ( $mode ) {
                 // Put a notice in the body so the bytes describe what was sent.
                 $content = perldocNoMatchNotice($parameter, $format);
                 $isNegative = true;
+                // #301: a miss is a miss — same contract as man/pydoc/ri
+                // (phpMan.php:417/:606/:639), which answer 404 through
+                // cacheOrSearchFallback()'s $isSearchFallback. perldoc goes
+                // through cacheOrExecute(), so the status must be set here,
+                // from $isNegative (the notice makes $content non-empty, so
+                // emptiness is no longer the signal). Without it the page is
+                // a soft 404: 200 + "Not found locally", indexable by
+                // crawlers, and machine formats cannot be told apart from
+                // real pages by status code.
+                http_response_code(404);
             }
         }
         else {
@@ -466,6 +476,8 @@ switch ( $mode ) {
                 // #300: same as perldoc — give the body something to measure.
                 $content = infoNoMatchNotice($parameter, $format);
                 $isNegative = true;
+                // #301: same 404 contract as perldoc above.
+                http_response_code(404);
             }
         }
         else {
