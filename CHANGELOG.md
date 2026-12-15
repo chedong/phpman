@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.12.33] — 2026-12-15
+
+- No user-facing changes documented for this release.
+
 ## [4.12.32] — 2026-12-14
 
 - No user-facing changes documented for this release.
