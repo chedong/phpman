@@ -162,6 +162,20 @@ else
     no "not-found page" "404 but the body has no notice (bare title looks broken)"
 fi
 
+# #301: perldoc's miss path returns 404 too. It used to answer 200 (soft 404)
+# while man/pydoc/ri answered 404, so crawlers indexed pages that are nothing
+# but "not found". Checked separately because it is a different dispatch branch.
+NF_PD_URL="$BASE/perldoc/zzz_phpman_verify/markdown"
+NF_PD_CODE=$(retry_out nf_code "$NF_PD_URL") || NF_PD_CODE=000
+NF_PD_BODY=$(cat "${TMP:-/dev/null}" 2>/dev/null || true)
+if [ "$NF_PD_CODE" != "404" ]; then
+    no "not-found perldoc" "expected 404, got $NF_PD_CODE"
+elif printf '%s' "$NF_PD_BODY" | grep -q 'No Perl documentation matches'; then
+    ok "not-found perldoc" "404 + notice"
+else
+    no "not-found perldoc" "404 but the body has no notice"
+fi
+
 # ── 5. 缓存页耗时（只告警，不判失败） ──────────────────────────────────────
 #
 # 三次请求放进**同一次** curl 调用（--next）：第一条约等于热身，第二、三条复用
